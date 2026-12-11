@@ -1,11 +1,23 @@
-# GYtv 服务器部署编排（拉取 GHCR 镜像，不在本地构建）
-# 用法：
-#   1) 首次登录（私有包才需要）：
-#        echo "<GitHubToken>" | docker login ghcr.io -u 1240882294 --password-stdin
-#   2) cp .env.deploy.example .env   # 修改 USERNAME / PASSWORD，务必改掉默认密码
-#   3) docker compose -f docker-compose.deploy.yml pull
-#   4) docker compose -f docker-compose.deploy.yml up -d
-#   5) 访问 http://服务器IP:3000
+# GYtv 服务器部署编排（拉取 GHCR 镜像，数据落盘到 /volume1/docker/gytv）
+#
+# 目录约定（群晖 NAS）：
+#   /volume1/docker/gytv/
+#   ├── docker-compose.deploy.yml
+#   ├── .env
+#   ├── app/          应用配置与用户数据
+#   ├── redis/        Redis 持久化
+#   └── cache/ffmpeg  ffmpeg 缓存
+#
+# 首次执行（创建目录并授权）：
+#   mkdir -p /volume1/docker/gytv/{app,redis,cache/ffmpeg}
+#   chown -R 1001:1001 /volume1/docker/gytv/app /volume1/docker/gytv/cache
+#   chown -R 999:999   /volume1/docker/gytv/redis
+#
+# 启动：
+#   echo "<GitHubToken>" | docker login ghcr.io -u 1240882294 --password-stdin
+#   cd /volume1/docker/gytv
+#   docker compose -f docker-compose.deploy.yml pull
+#   docker compose -f docker-compose.deploy.yml up -d
 
 services:
   redis:
@@ -13,7 +25,7 @@ services:
     container_name: gytv-redis
     restart: unless-stopped
     volumes:
-      - redis-data:/data
+      - /volume1/docker/gytv/redis:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
@@ -44,8 +56,8 @@ services:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       ENABLE_AD_FILTER: ${ENABLE_AD_FILTER:-true}
     volumes:
-      - app-data:/app/data
-      - ffmpeg-cache:/app/.cache/ffmpeg-downloads
+      - /volume1/docker/gytv/app:/app/data
+      - /volume1/docker/gytv/cache/ffmpeg:/app/.cache/ffmpeg-downloads
     depends_on:
       redis:
         condition: service_healthy
@@ -57,11 +69,6 @@ services:
       start_period: 40s
     networks:
       - gytv
-
-volumes:
-  redis-data:
-  app-data:
-  ffmpeg-cache:
 
 networks:
   gytv:

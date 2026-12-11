@@ -27,14 +27,12 @@ echo "你的GitHubToken" | docker login ghcr.io -u 1240882294 --password-stdin
 
 ### 2. 准备文件
 
-把仓库里这两个文件放到服务器同一目录：
-
-- `docker-compose.deploy.yml`
-- `.env.deploy.example`
+在 NAS 上建目录并放入两个文件：
 
 ```bash
-mkdir -p /opt/gytv && cd /opt/gytv
-# 上传上述两个文件后：
+mkdir -p /volume1/docker/gytv/{app,redis,cache/ffmpeg}
+cd /volume1/docker/gytv
+# 上传 docker-compose.deploy.yml 与 .env.deploy.example 到此目录后：
 cp .env.deploy.example .env
 vi .env          # 必须修改 PASSWORD，不要用默认值
 ```
@@ -42,6 +40,7 @@ vi .env          # 必须修改 PASSWORD，不要用默认值
 ### 3. 启动
 
 ```bash
+cd /volume1/docker/gytv
 docker compose -f docker-compose.deploy.yml pull
 docker compose -f docker-compose.deploy.yml up -d
 docker compose -f docker-compose.deploy.yml ps
@@ -75,15 +74,35 @@ docker compose -f docker-compose.deploy.yml up -d
 | `ENABLE_AD_FILTER` | 广告过滤 | true |
 | `TMDB_API_KEY` | TMDB 密钥，可选 | 空 |
 
-## 四、数据持久化
+## 四、数据持久化（绑定到 /volume1/docker/gytv）
 
-| 卷 | 用途 |
-|---|---|
-| `redis-data` | Redis 数据（播放记录、收藏、用户） |
-| `app-data` | 应用配置与用户数据 |
-| `ffmpeg-cache` | ffmpeg 免重复下载缓存 |
+所有数据直接落盘到宿主机目录，不用 Docker 命名卷，方便直接备份和查看。
 
-备份：`docker run --rm -v gytv_app-data:/data -v $(pwd):/backup alpine tar czf /backup/app-data.tar.gz -C /data .`
+| 宿主机路径 | 容器内路径 | 用途 |
+|---|---|---|
+| `/volume1/docker/gytv/app` | `/app/data` | 应用配置、用户数据、播放记录 |
+| `/volume1/docker/gytv/redis` | `/data` | Redis 持久化（AOF/RDB） |
+| `/volume1/docker/gytv/cache/ffmpeg` | `/app/.cache/ffmpeg-downloads` | ffmpeg 免重复下载缓存 |
+
+### 首次创建目录并授权
+
+```bash
+mkdir -p /volume1/docker/gytv/{app,redis,cache/ffmpeg}
+chown -R 1001:1001 /volume1/docker/gytv/app
+chown -R 1001:1001 /volume1/docker/gytv/cache
+chown -R 999:999   /volume1/docker/gytv/redis
+```
+
+> 权限说明：应用容器以 uid `1001`（nextjs）运行，Redis 镜像以 uid `999`（redis）运行。目录属主不对会报 `EACCES` 或启动即退出。若你的 NAS 上 UID 不同，用 `docker exec gytv id` 确认后调整。
+
+### 备份
+
+```bash
+cd /volume1/docker/gytv
+tar czf /volume1/backup/gytv-$(date +%Y%m%d).tar.gz app redis
+```
+
+> Redis 备份建议先 `docker exec gytv-redis redis-cli BGSAVE` 再打包，避免拿到半写状态。
 
 ## 五、本机验证结果（2026-12-12）
 
