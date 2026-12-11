@@ -246,7 +246,6 @@ function shouldSkipAuth(pathname: string): boolean {
     '/icons/',
     '/logo.png',
     '/screenshot.png',
-    '/api/proxy/spider.jar',
     '/api/proxy/m3u8-filter',
     '/api/proxy/m3u8-asset',
     '/register', // 允许访问注册页面
