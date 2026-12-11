@@ -286,7 +286,7 @@ async function getInitConfig(
     ConfigFile: configFile,
     ConfigSubscribtion: subConfig,
     SiteConfig: {
-      SiteName: process.env.NEXT_PUBLIC_SITE_NAME || 'DecoTV',
+      SiteName: process.env.NEXT_PUBLIC_SITE_NAME || 'GYTV',
       Announcement:
         process.env.ANNOUNCEMENT ||
         '本网站仅提供影视信息搜索服务，所有内容均来自第三方网站。本站不存储任何视频资源，不对任何内容的准确性、合法性、完整性负责。',
@@ -411,7 +411,7 @@ export function getLocalModeConfig(): AdminConfig {
       LastCheck: '',
     },
     SiteConfig: {
-      SiteName: process.env.NEXT_PUBLIC_SITE_NAME || 'DecoTV',
+      SiteName: process.env.NEXT_PUBLIC_SITE_NAME || 'GYTV',
       Announcement:
         process.env.ANNOUNCEMENT ||
         '本网站仅提供影视信息搜索服务，所有内容均来自第三方网站。本站不存储任何视频资源，不对任何内容的准确性、合法性、完整性负责。',
@@ -501,6 +501,13 @@ export async function getConfig(): Promise<AdminConfig> {
 export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
   if (!adminConfig.SiteConfig) {
     adminConfig.SiteConfig = getLocalModeConfig().SiteConfig;
+  }
+
+  // 品牌迁移：旧版本默认站点名为 DecoTV，统一改为 GYTV
+  const legacySiteNames = new Set(['', 'DecoTV', 'decotv', 'DECOTV', 'DecoTv']);
+  const currentName = (adminConfig.SiteConfig.SiteName || '').trim();
+  if (legacySiteNames.has(currentName)) {
+    adminConfig.SiteConfig.SiteName = 'GYTV';
   }
 
   if (typeof adminConfig.SiteConfig.DoubanProxyType !== 'string') {

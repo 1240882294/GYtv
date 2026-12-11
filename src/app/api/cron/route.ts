@@ -6,7 +6,12 @@ import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
-import { isSubjectStale, listCachedSubjects } from '@/lib/media-cache';
+import {
+  enforceCacheLimit,
+  getCacheStats,
+  isSubjectStale,
+  listCachedSubjects,
+} from '@/lib/media-cache';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -45,6 +50,29 @@ async function cronJob(request: NextRequest) {
   await refreshConfig();
   await refreshRecordAndFavorites();
   await refreshDoubanCache(request);
+  await trimDoubanCache();
+}
+
+/**
+ * 每小时检查一次缓存占用，超出上限时按 LRU 淘汰旧文件
+ */
+async function trimDoubanCache() {
+  try {
+    await enforceCacheLimit();
+    const stats = await getCacheStats();
+    console.log(
+      `[Cron] 缓存占用 ${(stats.totalBytes / 1024 / 1024).toFixed(1)} MB / 上限 ${(
+        stats.limitBytes /
+        1024 /
+        1024
+      ).toFixed(0)} MB（${stats.usagePercent}%），条目 ${stats.subjectCount}，图片 ${stats.imageCount}`,
+    );
+  } catch (error) {
+    console.warn(
+      '[Cron] 缓存容量检查失败:',
+      error instanceof Error ? error.message : error,
+    );
+  }
 }
 
 /**

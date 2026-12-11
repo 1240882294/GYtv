@@ -156,8 +156,8 @@ export async function GET(request: Request) {
       {
         headers: {
           'Cache-Control': 'no-store',
-          'X-DecoTV-Douban-Provider': result.provider,
-          'X-DecoTV-Douban-Duration': result.durationMs.toString(),
+          'X-GYTV-Douban-Provider': result.provider,
+          'X-GYTV-Douban-Duration': result.durationMs.toString(),
         },
       },
     );

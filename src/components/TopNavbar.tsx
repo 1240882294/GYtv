@@ -264,7 +264,7 @@ function TopNavbar() {
                 className='shrink-0 select-none hover:opacity-90 transition-opacity'
               >
                 <span className='text-xl font-black tracking-tight deco-brand'>
-                  {siteName || 'DecoTV'}
+                  {siteName || 'GYTV'}
                 </span>
               </FastLink>
             </div>

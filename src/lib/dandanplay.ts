@@ -97,7 +97,7 @@ export function buildDandanplayHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    'User-Agent': 'DecoTV/1.4',
+    'User-Agent': 'GYTV/1.4',
   };
 
   if (!appId || !appSecret) return headers;

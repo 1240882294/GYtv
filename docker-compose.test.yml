@@ -57,6 +57,8 @@ services:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       # 广告过滤
       ENABLE_AD_FILTER: ${ENABLE_AD_FILTER:-true}
+      # 本地缓存上限（GB），超出后按最久未使用自动淘汰
+      GYTV_CACHE_MAX_GB: ${GYTV_CACHE_MAX_GB:-4}
     volumes:
       - app-data:/app/data
       - ffmpeg-cache:/app/.cache/ffmpeg-downloads

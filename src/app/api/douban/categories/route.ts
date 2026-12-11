@@ -103,8 +103,8 @@ export async function GET(request: Request) {
         'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Netlify-Vary': 'query',
-        'X-DecoTV-Douban-Provider': doubanResult.provider,
-        'X-DecoTV-Douban-Duration': doubanResult.durationMs.toString(),
+        'X-GYTV-Douban-Provider': doubanResult.provider,
+        'X-GYTV-Douban-Duration': doubanResult.durationMs.toString(),
       },
     });
   } catch (error) {

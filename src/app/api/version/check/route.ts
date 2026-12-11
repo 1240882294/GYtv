@@ -36,7 +36,7 @@ async function fetchWithTimeout(
       signal: controller.signal,
       cache: 'no-store',
       headers: {
-        'User-Agent': 'DecoTV-VersionCheck/1.0',
+        'User-Agent': 'GYTV-VersionCheck/1.0',
       },
     });
 

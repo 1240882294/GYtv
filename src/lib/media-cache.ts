@@ -12,8 +12,10 @@ import path from 'node:path';
  *   images/{sha1}.{ext}         海报/剧照/头像二进制
  *
  * 设计要点：
+ * - 读优先：内存 → 磁盘 → 才回源豆瓣，磁盘命中不发任何外网请求
  * - 元数据 TTL 7 天，过期后仍返回旧数据并在后台刷新（stale-while-revalidate）
- * - 图片永久缓存（海报 URL 变更极少），命中即不发起外网请求
+ * - 图片按 LRU 长期保留，命中即刷新时间戳
+ * - 总容量上限（默认 4 GB），写满后按“最久未使用”自动淘汰旧文件
  * - 所有 IO 失败都降级为“未命中”，绝不阻断页面渲染
  */
 
@@ -26,6 +28,21 @@ export const IMAGE_DIR = path.join(CACHE_ROOT, 'images');
 
 /** 元数据有效期：7 天 */
 export const SUBJECT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * 缓存总容量上限（字节）
+ * 默认 4 GB，可用 GYTV_CACHE_MAX_GB 调整（如 2.5）
+ */
+export const MAX_CACHE_BYTES = (() => {
+  const raw = Number(process.env.GYTV_CACHE_MAX_GB);
+  const gb = Number.isFinite(raw) && raw > 0 ? raw : 4;
+  return Math.floor(gb * 1024 * 1024 * 1024);
+})();
+
+/** 淘汰水位：低于上限的 80% 才停止删除，避免每次写入都触发淘汰 */
+const EVICT_TARGET_RATIO = 0.8;
+/** 命中后多久才刷新 mtime，减少磁盘写入 */
+const TOUCH_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 let dirsReady = false;
 let lastMkdirAttempt = 0;
@@ -61,6 +78,126 @@ export type SubjectCacheRecord<T = unknown> = {
   data: T;
 };
 
+// ---------------------------------------------------------------------------
+// 容量索引（LRU）：记录每个文件的大小与最后使用时间
+// ---------------------------------------------------------------------------
+
+type Entry = { size: number; mtime: number; kind: 'image' | 'subject' };
+
+let index: Map<string, Entry> | null = null;
+let indexLoading: Promise<void> | null = null;
+let totalBytes = 0;
+/** 串行化写入与淘汰，避免并发下重复删/超限 */
+let opQueue: Promise<void> = Promise.resolve();
+
+function runExclusive<T>(task: () => Promise<T>): Promise<T> {
+  const result = opQueue.then(task, task);
+  opQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+async function loadIndex(): Promise<void> {
+  if (index) return;
+  if (!indexLoading) {
+    indexLoading = (async () => {
+      ensureDirs();
+      const map = new Map<string, Entry>();
+      let sum = 0;
+      for (const [dir, kind] of [
+        [IMAGE_DIR, 'image'],
+        [SUBJECT_DIR, 'subject'],
+      ] as const) {
+        let names: string[] = [];
+        try {
+          names = await fsp.readdir(dir);
+        } catch {
+          continue;
+        }
+        for (const name of names) {
+          if (name.endsWith('.tmp')) continue;
+          const full = path.join(dir, name);
+          try {
+            const st = await fsp.stat(full);
+            if (!st.isFile()) continue;
+            map.set(full, { size: st.size, mtime: st.mtimeMs, kind });
+            sum += st.size;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      index = map;
+      totalBytes = sum;
+    })().finally(() => {
+      indexLoading = null;
+    });
+  }
+  return indexLoading;
+}
+
+/**
+ * 确保再有 incoming 字节空间。不足时按最久未使用顺序删除，
+ * 优先淘汰图片（体积大），图片清完仍不够才动元数据。
+ */
+async function ensureCapacity(incoming: number): Promise<void> {
+  await loadIndex();
+  if (!index) return;
+  if (totalBytes + incoming <= MAX_CACHE_BYTES) return;
+
+  const target = Math.floor(MAX_CACHE_BYTES * EVICT_TARGET_RATIO);
+  const images: [string, Entry][] = [];
+  const subjects: [string, Entry][] = [];
+  for (const item of index.entries()) {
+    (item[1].kind === 'image' ? images : subjects).push(item);
+  }
+  images.sort((a, b) => a[1].mtime - b[1].mtime);
+  subjects.sort((a, b) => a[1].mtime - b[1].mtime);
+
+  let removed = 0;
+  for (const [file, info] of [...images, ...subjects]) {
+    if (totalBytes + incoming <= target) break;
+    try {
+      await fsp.unlink(file);
+      index.delete(file);
+      totalBytes -= info.size;
+      removed += 1;
+    } catch {
+      // 文件已不存在或删除失败，从索引剔除避免反复尝试
+      index.delete(file);
+      totalBytes = Math.max(0, totalBytes - info.size);
+    }
+  }
+
+  if (removed > 0) {
+    console.log(
+      `[MediaCache] 缓存超出上限，已淘汰 ${removed} 个最久未使用文件，当前占用 ${formatBytes(
+        totalBytes,
+      )} / 上限 ${formatBytes(MAX_CACHE_BYTES)}`,
+    );
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  }
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+/** 外部可见的容量检查（cron 定期调用，清理历史超限数据） */
+export async function enforceCacheLimit(): Promise<void> {
+  await runExclusive(() => ensureCapacity(0));
+}
+
+// ---------------------------------------------------------------------------
+// 元数据
+// ---------------------------------------------------------------------------
+
 /** 读取元数据缓存（不判断过期，由调用方决定是否 stale） */
 export async function readSubjectCache<T = unknown>(
   subjectId: string,
@@ -73,9 +210,23 @@ export async function readSubjectCache<T = unknown>(
     if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.data) {
       return null;
     }
+    touch(file).catch(() => undefined);
     return parsed;
   } catch {
     return null;
+  }
+}
+
+/** 更新使用时间，作为 LRU 依据；间隔不足则跳过，减少写盘 */
+async function touch(file: string): Promise<void> {
+  try {
+    const st = await fsp.stat(file);
+    if (Date.now() - st.mtimeMs < TOUCH_INTERVAL_MS) return;
+    await fsp.utimes(file, new Date(), new Date());
+    const cached = index?.get(file);
+    if (cached) cached.mtime = Date.now();
+  } catch {
+    /* ignore */
   }
 }
 
@@ -85,20 +236,34 @@ export async function writeSubjectCache(
   data: unknown,
 ): Promise<void> {
   ensureDirs();
+  const payload: SubjectCacheRecord = { savedAt: Date.now(), data };
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
   const file = subjectFile(subjectId);
   const tmp = `${file}.${process.pid}.tmp`;
-  const payload: SubjectCacheRecord = { savedAt: Date.now(), data };
-  try {
-    await fsp.writeFile(tmp, JSON.stringify(payload), 'utf8');
-    await fsp.rename(tmp, file);
-  } catch (error) {
-    console.warn('[MediaCache] 写入元数据缓存失败:', subjectId, error);
+  await runExclusive(async () => {
+    await ensureCapacity(body.byteLength);
     try {
-      await fsp.unlink(tmp);
-    } catch {
-      /* ignore */
+      await fsp.writeFile(tmp, body);
+      await fsp.rename(tmp, file);
+      if (index) {
+        const prev = index.get(file);
+        if (prev) totalBytes -= prev.size;
+        index.set(file, {
+          size: body.byteLength,
+          mtime: Date.now(),
+          kind: 'subject',
+        });
+        totalBytes += body.byteLength;
+      }
+    } catch (error) {
+      console.warn('[MediaCache] 写入元数据缓存失败:', subjectId, error);
+      try {
+        await fsp.unlink(tmp);
+      } catch {
+        /* ignore */
+      }
     }
-  }
+  });
 }
 
 /** 是否已过期（超过 7 天） */
@@ -134,27 +299,11 @@ export async function listCachedSubjects(): Promise<
 }
 
 // ---------------------------------------------------------------------------
-// 图片缓存
+// 图片
 // ---------------------------------------------------------------------------
 
 export function imageCacheKey(url: string): string {
   return createHash('sha1').update(url).digest('hex');
-}
-
-/** 图片缓存上限（文件数），约 3~6 GB，防止磁盘被刷满 */
-const MAX_IMAGE_FILES = 30000;
-let imageCountCache: number | null = null;
-let capacityWarned = false;
-
-async function ensureImageCount(): Promise<number> {
-  if (imageCountCache !== null) return imageCountCache;
-  try {
-    const files = await fsp.readdir(IMAGE_DIR);
-    imageCountCache = files.filter((f) => !f.endsWith('.tmp')).length;
-  } catch {
-    imageCountCache = 0;
-  }
-  return imageCountCache;
 }
 
 type ImageType = { ext: string; mime: string };
@@ -214,6 +363,7 @@ export async function readImageCache(
   try {
     const buffer = await fsp.readFile(file);
     const type = detectImageType(buffer);
+    touch(file).catch(() => undefined);
     return { buffer, mime: type?.mime || 'image/jpeg' };
   } catch {
     return null;
@@ -225,35 +375,34 @@ export async function writeImageCache(
   buffer: Uint8Array,
 ): Promise<void> {
   ensureDirs();
-
-  // 容量保护：图片目录文件数超过上限后不再写入，避免被恶意刷爆磁盘
-  const count = await ensureImageCount();
-  if (count >= MAX_IMAGE_FILES) {
-    if (!capacityWarned) {
-      capacityWarned = true;
-      console.warn(
-        `[MediaCache] 图片缓存已达上限 ${MAX_IMAGE_FILES} 个文件，停止写入新图片`,
-      );
-    }
-    return;
-  }
-
   const type = detectImageType(buffer);
   if (!type) return;
   const file = path.join(IMAGE_DIR, `${key}.${type.ext}`);
   const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    await fsp.writeFile(tmp, buffer);
-    await fsp.rename(tmp, file);
-    imageCountCache = count + 1;
-  } catch (error) {
-    console.warn('[MediaCache] 写入图片缓存失败:', key, error);
+  await runExclusive(async () => {
+    await ensureCapacity(buffer.byteLength);
     try {
-      await fsp.unlink(tmp);
-    } catch {
-      /* ignore */
+      await fsp.writeFile(tmp, buffer);
+      await fsp.rename(tmp, file);
+      if (index) {
+        const prev = index.get(file);
+        if (prev) totalBytes -= prev.size;
+        index.set(file, {
+          size: buffer.byteLength,
+          mtime: Date.now(),
+          kind: 'image',
+        });
+        totalBytes += buffer.byteLength;
+      }
+    } catch (error) {
+      console.warn('[MediaCache] 写入图片缓存失败:', key, error);
+      try {
+        await fsp.unlink(tmp);
+      } catch {
+        /* ignore */
+      }
     }
-  }
+  });
 }
 
 /** 缓存占用统计 */
@@ -261,12 +410,16 @@ export async function getCacheStats(): Promise<{
   subjectCount: number;
   imageCount: number;
   imageBytes: number;
+  totalBytes: number;
+  limitBytes: number;
+  usagePercent: number;
   root: string;
 }> {
   ensureDirs();
   let subjectCount = 0;
   let imageCount = 0;
   let imageBytes = 0;
+  let total = 0;
   try {
     subjectCount = (await fsp.readdir(SUBJECT_DIR)).filter((f) =>
       f.endsWith('.json'),
@@ -291,5 +444,30 @@ export async function getCacheStats(): Promise<{
   } catch {
     /* ignore */
   }
-  return { subjectCount, imageCount, imageBytes, root: CACHE_ROOT };
+  try {
+    const names = await fsp.readdir(SUBJECT_DIR);
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        total += (await fsp.stat(path.join(SUBJECT_DIR, name))).size;
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  total += imageBytes;
+
+  return {
+    subjectCount,
+    imageCount,
+    imageBytes,
+    totalBytes: total,
+    limitBytes: MAX_CACHE_BYTES,
+    usagePercent: MAX_CACHE_BYTES
+      ? Math.round((total / MAX_CACHE_BYTES) * 1000) / 10
+      : 0,
+    root: CACHE_ROOT,
+  };
 }

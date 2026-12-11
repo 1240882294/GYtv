@@ -55,6 +55,8 @@ services:
       NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE: ${NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE:-auto}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       ENABLE_AD_FILTER: ${ENABLE_AD_FILTER:-true}
+      # 本地缓存上限（GB），超出后按最久未使用自动淘汰
+      GYTV_CACHE_MAX_GB: ${GYTV_CACHE_MAX_GB:-4}
     volumes:
       - /volume1/docker/gytv/app:/app/data
       - /volume1/docker/gytv/cache/ffmpeg:/app/.cache/ffmpeg-downloads
