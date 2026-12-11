@@ -1,0 +1,67 @@
+# GYtv 服务器部署编排（拉取 GHCR 镜像，不在本地构建）
+# 用法：
+#   1) 首次登录（私有包才需要）：
+#        echo "<GitHubToken>" | docker login ghcr.io -u 1240882294 --password-stdin
+#   2) cp .env.deploy.example .env   # 修改 USERNAME / PASSWORD，务必改掉默认密码
+#   3) docker compose -f docker-compose.deploy.yml pull
+#   4) docker compose -f docker-compose.deploy.yml up -d
+#   5) 访问 http://服务器IP:3000
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: gytv-redis
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - gytv
+
+  gytv:
+    image: ghcr.io/1240882294/gytv:latest
+    container_name: gytv
+    restart: unless-stopped
+    ports:
+      - '${HOST_PORT:-3000}:3000'
+    environment:
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+      DOCKER_ENV: 'true'
+      NEXT_PUBLIC_STORAGE_TYPE: redis
+      REDIS_URL: redis://redis:6379
+      # 管理员账号：必须在 .env 中覆盖，不要用默认值上线
+      USERNAME: ${USERNAME:-admin}
+      PASSWORD: ${PASSWORD:?请在 .env 中设置 PASSWORD}
+      PLAY_RECORD_MIN_WATCH_SECONDS: ${PLAY_RECORD_MIN_WATCH_SECONDS:-5}
+      M3U8_ASSET_PROXY_MODE: ${M3U8_ASSET_PROXY_MODE:-fine}
+      NEXT_PUBLIC_DOUBAN_PROXY_TYPE: ${NEXT_PUBLIC_DOUBAN_PROXY_TYPE:-auto}
+      NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE: ${NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE:-auto}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      ENABLE_AD_FILTER: ${ENABLE_AD_FILTER:-true}
+    volumes:
+      - app-data:/app/data
+      - ffmpeg-cache:/app/.cache/ffmpeg-downloads
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/login']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    networks:
+      - gytv
+
+volumes:
+  redis-data:
+  app-data:
+  ffmpeg-cache:
+
+networks:
+  gytv:
