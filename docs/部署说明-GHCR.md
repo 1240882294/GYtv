@@ -51,7 +51,7 @@ docker compose -f docker-compose.deploy.yml ps
 ### 4. 访问
 
 ```
-http://服务器IP:3000
+http://服务器IP:3030
 ```
 
 首次登录用 `.env` 里的 `USERNAME` / `PASSWORD`。
@@ -67,7 +67,7 @@ docker compose -f docker-compose.deploy.yml up -d
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `HOST_PORT` | 对外端口 | 3000 |
+| `HOST_PORT` | 对外端口 | 3030 |
 | `USERNAME` / `PASSWORD` | 管理员账号 | admin / **必须改** |
 | `PLAY_RECORD_MIN_WATCH_SECONDS` | 播放记录最短计入秒数 | 5 |
 | `M3U8_ASSET_PROXY_MODE` | m3u8 资源代理粒度 `off/simple/fine` | fine |
