@@ -1,0 +1,27 @@
+version: "3"
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: decotv-redis
+    restart: always
+    volumes:
+      - /volume1/docker/decotv/redis:/data
+
+  decotv:
+    image: ghcr.io/1240882294/decotv:latest
+    container_name: decotv
+    restart: always
+    ports:
+      - "3011:3000"
+    volumes:
+      - /volume1/docker/decotv/data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+      - USERNAME=124088
+      - PASSWORD=Jin1240882294@
+      - NEXT_PUBLIC_STORAGE_TYPE=redis
+      - REDIS_URL=redis://redis:6379
+      - NEXT_PUBLIC_AUTH_MODE=password
+      - NEXT_PUBLIC_ENABLE_REGISTRATION=false
+    depends_on:
+      - redis
