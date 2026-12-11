@@ -7,7 +7,7 @@
 | 项目 | 值 |
 |---|---|
 | 镜像地址 | `ghcr.io/1240882294/gytv` |
-| 可用标签 | `latest`、`v1.5.2` |
+| 可用标签 | `latest`、`v1.0.0` |
 | 镜像大小 | 376 MB（压缩后传输约 120 MB） |
 | 基础环境 | Next.js 16.1.0 standalone + Node 20 alpine |
 | 内置依赖 | 无 Redis，需外部或同 compose 内的 redis |

@@ -1,6 +1,6 @@
-name: Build DecoTV image
+name: Build GYTV image
 
-# 手动触发，或 decotv/ 源码有变动时自动构建
+# 手动触发，或 src/ 源码有变动时自动构建
 on:
   workflow_dispatch:
   push:
@@ -10,15 +10,15 @@ on:
       - 'Dockerfile'
       - 'package.json'
       - 'pnpm-lock.yaml'
-      - '.github/workflows/decotv-image.yml'
+      - '.github/workflows/gytv-image.yml'
 
 permissions:
   contents: read
   packages: write
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/decotv
-  VERSION: v1.5.2
+  IMAGE: ghcr.io/${{ github.repository_owner }}/gytv
+  VERSION: v1.0.0
 
 jobs:
   # 两个架构各自在原生 runner 上构建，避免 QEMU 模拟导致构建时间翻几倍
