@@ -2,7 +2,7 @@
 FROM node:20-alpine AS deps
 
 # 启用 corepack 并激活 pnpm（Node20 默认提供 corepack）
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10.14.0 --activate
 
 WORKDIR /app
 
@@ -14,7 +14,8 @@ RUN pnpm install --frozen-lockfile
 
 # ---- 第 2 阶段：构建项目 ----
 FROM node:20-alpine AS builder
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10.14.0 --activate \
+  && apk add --no-cache ca-certificates
 WORKDIR /app
 
 # 复制依赖
@@ -31,6 +32,26 @@ ARG NEXT_PUBLIC_UPDATE_REPO=1240882294/GYtv
 ARG NEXT_PUBLIC_UPDATE_REF=main
 ENV NEXT_PUBLIC_UPDATE_REPO=$NEXT_PUBLIC_UPDATE_REPO
 ENV NEXT_PUBLIC_UPDATE_REF=$NEXT_PUBLIC_UPDATE_REF
+
+# 存储/认证等 NEXT_PUBLIC_* 在构建期内联，测试环境用 Redis
+ARG NEXT_PUBLIC_STORAGE_TYPE=redis
+ARG NEXT_PUBLIC_AUTH_MODE=password
+ARG NEXT_PUBLIC_ENABLE_REGISTRATION=false
+ARG NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE=infinite
+ENV NEXT_PUBLIC_STORAGE_TYPE=$NEXT_PUBLIC_STORAGE_TYPE
+ENV NEXT_PUBLIC_AUTH_MODE=$NEXT_PUBLIC_AUTH_MODE
+ENV NEXT_PUBLIC_ENABLE_REGISTRATION=$NEXT_PUBLIC_ENABLE_REGISTRATION
+ENV NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE=$NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE
+
+# 构建期占位：storage=redis 时，RedisStorage 在模块加载阶段即实例化并读取 REDIS_URL，
+# 否则 next build 会在收集 /_not-found 页面数据时抛 "Redis_URL env variable not set"。
+# 该占位仅在构建期有效，运行时由 docker-compose 覆盖为真实地址。
+ENV REDIS_URL=redis://127.0.0.1:6379
+
+# next/font/google 在构建期下载 Inter 字体，部分网络环境 TLS 证书不被 node 信任，
+# 使用系统 CA 证书避免构建失败（与业务代码无关）
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+ENV NEXT_TURBOPACK_EXPERIMENTAL_USE_SYSTEM_TLS_CERTS=1
 
 # 生成生产构建
 RUN pnpm run build

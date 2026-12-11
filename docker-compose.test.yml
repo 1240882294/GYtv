@@ -1,0 +1,81 @@
+# 本地测试专用 Compose：使用当前目录下的源码构建镜像（不拉取远程 GHCR 镜像）
+# 用法：
+#   1) cp .env.test.example .env      # 然后修改 USERNAME / PASSWORD
+#   2) docker compose -f docker-compose.test.yml up -d --build
+#   3) 访问 http://服务器IP:3000
+# 说明：NEXT_PUBLIC_* 变量在构建期内联，改动后必须带 --build 重新构建才生效。
+#       其余变量为运行期读取，docker compose restart 即可生效。
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: gytv-test-redis
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - gytv-test
+
+  gytv:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # 构建期内联变量（需 --build 才生效）
+        NEXT_PUBLIC_STORAGE_TYPE: ${NEXT_PUBLIC_STORAGE_TYPE:-redis}
+        NEXT_PUBLIC_AUTH_MODE: ${NEXT_PUBLIC_AUTH_MODE:-password}
+        NEXT_PUBLIC_ENABLE_REGISTRATION: ${NEXT_PUBLIC_ENABLE_REGISTRATION:-false}
+        NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE: ${NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE:-infinite}
+        NEXT_PUBLIC_UPDATE_REPO: ${NEXT_PUBLIC_UPDATE_REPO:-1240882294/GYtv}
+        NEXT_PUBLIC_UPDATE_REF: ${NEXT_PUBLIC_UPDATE_REF:-main}
+    image: gytv:local-test
+    container_name: gytv-test
+    restart: unless-stopped
+    ports:
+      - '${HOST_PORT:-3000}:3000'
+    environment:
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+      DOCKER_ENV: 'true'
+      # 存储：Redis（多用户切换依赖数据库模式）
+      NEXT_PUBLIC_STORAGE_TYPE: ${NEXT_PUBLIC_STORAGE_TYPE:-redis}
+      REDIS_URL: redis://redis:6379
+      # 管理员账号（首次登录用，请在 .env 中修改密码）
+      USERNAME: ${USERNAME:-admin}
+      PASSWORD: ${PASSWORD:-ChangeMe123}
+      # 新增服务端能力
+      PLAY_RECORD_MIN_WATCH_SECONDS: ${PLAY_RECORD_MIN_WATCH_SECONDS:-5}
+      M3U8_ASSET_PROXY_MODE: ${M3U8_ASSET_PROXY_MODE:-fine}
+      # 豆瓣/TMDB 可选代理
+      NEXT_PUBLIC_DOUBAN_PROXY_TYPE: ${NEXT_PUBLIC_DOUBAN_PROXY_TYPE:-auto}
+      NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE: ${NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE:-auto}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      # 广告过滤
+      ENABLE_AD_FILTER: ${ENABLE_AD_FILTER:-true}
+    volumes:
+      - app-data:/app/data
+      - ffmpeg-cache:/app/.cache/ffmpeg-downloads
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/login']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - gytv-test
+
+volumes:
+  redis-data:
+  app-data:
+  ffmpeg-cache:
+
+networks:
+  gytv-test:
