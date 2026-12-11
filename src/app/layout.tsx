@@ -66,7 +66,6 @@ export default async function RootLayout({
     process.env.NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE === 'pagination'
       ? 'pagination'
       : 'infinite';
-  let privateLibraryEnabled = false;
   let customCategories = [] as {
     name: string;
     type: 'movie' | 'tv';
@@ -94,9 +93,6 @@ export default async function RootLayout({
       config.SiteConfig.SearchResultLoadMode === 'pagination'
         ? 'pagination'
         : 'infinite';
-    privateLibraryEnabled = Boolean(
-      config.PrivateLibraryConfig?.connectors?.some((item) => item.enabled),
-    );
   }
 
   // 将运行时配置注入到全局 window 对象，供客户端在运行时读取
@@ -110,7 +106,6 @@ export default async function RootLayout({
     CUSTOM_CATEGORIES: customCategories,
     FLUID_SEARCH: fluidSearch,
     SEARCH_RESULT_LOAD_MODE: searchResultLoadMode,
-    PRIVATE_LIBRARY_ENABLED: privateLibraryEnabled,
     AUTH_MODE: getAuthMode(),
     PUBLIC_ALLOW_ADMIN: isPublicAdminAllowed(),
   };

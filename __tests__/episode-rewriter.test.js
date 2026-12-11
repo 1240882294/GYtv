@@ -82,19 +82,21 @@ describe('shouldUseServerSideEpisodeProxy', () => {
     ).toBe(false);
   });
 
-  it('keeps native TV clients direct unless the request explicitly opts in', () => {
+  it('does NOT bypass proxy based on UA/client (explicit config only)', () => {
+    // UA / client 参数不再隐式跳过代理：原生 TV 与网页端行为一致。
     expect(
       shouldUseServerSideEpisodeProxy(
         { AdFilterConfig: { enabled: true } },
         makeRequest(undefined, { userAgent: 'OrionTV okhttp' }),
       ),
-    ).toBe(false);
+    ).toBe(true);
 
+    // 只有 ?adfilter=direct 显式指定时才直连。
     expect(
       shouldUseServerSideEpisodeProxy(
         { AdFilterConfig: { enabled: true } },
-        makeRequest('server', { client: 'oriontv' }),
+        makeRequest('direct', { userAgent: 'OrionTV okhttp', client: 'oriontv' }),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 });

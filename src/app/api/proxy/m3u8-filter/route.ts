@@ -74,6 +74,7 @@ function buildProxyUrl(
   request: Request,
   upstreamUrl: string,
   referer?: string,
+  mode?: AssetProxyMode,
 ): string {
   const host = request.headers.get('host');
   const protocol =
@@ -89,12 +90,46 @@ function buildProxyUrl(
   let qs = `url=${encodeURIComponent(upstreamUrl)}`;
   if (referer) qs += `&referer=${encodeURIComponent(referer)}`;
   if (signature) qs += `&sig=${encodeURIComponent(signature)}`;
+  // 把代理模式透传到子播放列表请求，保证主/变体列表模式一致
+  if (mode) qs += `&assetmode=${mode}`;
   return `${protocol}://${host}/api/proxy/m3u8-filter?${qs}`;
 }
 
-function shouldProxyMediaAssets(): boolean {
-  const flag = process.env.M3U8_DIRECT_MEDIA;
-  return !(flag === 'true' || flag === '1');
+type AssetProxyMode = 'full' | 'fine' | 'direct';
+
+/**
+ * 媒体资源代理模式：
+ *  - full   : m3u8 + key + map + 分片 全部走服务器代理（网页端默认，兼容旧行为）
+ *  - fine   : m3u8 + key + map 走服务器，分片直连 CDN（三端默认，省服务器上传带宽）
+ *  - direct : 全部直连（旧 M3U8_DIRECT_MEDIA=true 行为）
+ *
+ * 优先级：URL ?assetmode= > 环境变量 M3U8_ASSET_PROXY_MODE > 旧 M3U8_DIRECT_MEDIA > 默认 full
+ */
+function getAssetProxyMode(request: Request): AssetProxyMode {
+  const fromQuery = new URL(request.url).searchParams
+    .get('assetmode')
+    ?.toLowerCase();
+  if (fromQuery === 'full' || fromQuery === 'fine' || fromQuery === 'direct') {
+    return fromQuery;
+  }
+
+  const fromEnv = process.env.M3U8_ASSET_PROXY_MODE?.toLowerCase();
+  if (fromEnv === 'full' || fromEnv === 'fine' || fromEnv === 'direct') {
+    return fromEnv;
+  }
+
+  const legacy = process.env.M3U8_DIRECT_MEDIA;
+  if (legacy === 'true' || legacy === '1') return 'direct';
+
+  return 'full';
+}
+
+/** 该模式下某种资源是否应走服务器代理 */
+function shouldProxyAsset(mode: AssetProxyMode, kind: 'segment' | 'key' | 'map'): boolean {
+  if (mode === 'direct') return false;
+  if (mode === 'full') return true;
+  // fine：key / map 走代理（带正确 Referer，解决加密源 403），分片直连省带宽
+  return kind === 'key' || kind === 'map';
 }
 
 function inferAssetKind(upstreamUrl: string): 'segment' | 'key' | 'map' {
@@ -148,14 +183,15 @@ function rewriteUriAttribute(
   request: Request,
   referer: string | undefined,
   target: 'playlist' | 'asset',
+  mode: AssetProxyMode,
   kind?: 'segment' | 'key' | 'map',
 ): string {
   return line.replace(/URI="([^"]+)"/, (match, uri) => {
     const resolvedUrl = resolveUrl(baseUrl, uri);
     const rewrittenUrl =
       target === 'playlist'
-        ? buildProxyUrl(request, resolvedUrl, referer)
-        : shouldProxyMediaAssets()
+        ? buildProxyUrl(request, resolvedUrl, referer, mode)
+        : shouldProxyAsset(mode, kind || 'segment')
           ? buildAssetProxyUrl(request, resolvedUrl, referer, kind)
           : resolvedUrl;
     return match.replace(uri, rewrittenUrl);
@@ -174,6 +210,7 @@ function rewriteMasterPlaylist(
 ): string {
   const lines = content.split('\n');
   const out: string[] = [];
+  const mode = getAssetProxyMode(request);
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
@@ -182,7 +219,7 @@ function rewriteMasterPlaylist(
       line.trim().startsWith('#EXT-X-MEDIA:') ||
       line.trim().startsWith('#EXT-X-I-FRAME-STREAM-INF:')
     ) {
-      line = rewriteUriAttribute(line, baseUrl, request, referer, 'playlist');
+      line = rewriteUriAttribute(line, baseUrl, request, referer, 'playlist', mode);
     }
 
     out.push(line);
@@ -193,7 +230,7 @@ function rewriteMasterPlaylist(
         const variantLine = lines[i + 1].trim();
         if (variantLine && !variantLine.startsWith('#')) {
           const absolute = resolveUrl(baseUrl, variantLine);
-          out.push(buildProxyUrl(request, absolute, referer));
+          out.push(buildProxyUrl(request, absolute, referer, mode));
           i++;
           continue;
         }
@@ -216,7 +253,7 @@ function rewriteVariantPlaylist(
   referer?: string,
 ): string {
   const lines = content.split('\n');
-  const proxyMedia = shouldProxyMediaAssets();
+  const mode = getAssetProxyMode(request);
 
   return lines
     .map((rawLine) => {
@@ -229,6 +266,7 @@ function rewriteVariantPlaylist(
           request,
           referer,
           'asset',
+          mode,
           'map',
         );
       }
@@ -240,6 +278,7 @@ function rewriteVariantPlaylist(
           request,
           referer,
           'asset',
+          mode,
           'key',
         );
       }
@@ -254,13 +293,14 @@ function rewriteVariantPlaylist(
           request,
           referer,
           'asset',
+          mode,
           'segment',
         );
       }
 
       if (line && !line.startsWith('#')) {
         const resolvedUrl = resolveUrl(baseUrl, line);
-        return proxyMedia
+        return shouldProxyAsset(mode, 'segment')
           ? buildAssetProxyUrl(request, resolvedUrl, referer, 'segment')
           : resolvedUrl;
       }
@@ -446,12 +486,14 @@ export async function GET(request: Request) {
   headers.set('Access-Control-Allow-Headers', 'Content-Type, Range, Accept');
   headers.set(
     'Access-Control-Expose-Headers',
-    'Content-Length, Content-Range, X-Ads-Removed, X-Ads-Duration',
+    'Content-Length, Content-Range, X-Ads-Removed, X-Ads-Duration, X-Asset-Proxy-Mode',
   );
   if (adsRemoved > 0) {
     headers.set('X-Ads-Removed', String(adsRemoved));
     headers.set('X-Ads-Duration', adsDuration.toFixed(1));
   }
+  // 暴露当前资源代理模式，便于三端联调与问题排查
+  headers.set('X-Asset-Proxy-Mode', getAssetProxyMode(request));
 
   return new Response(body, { status: 200, headers });
 }

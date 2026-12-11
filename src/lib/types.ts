@@ -12,6 +12,15 @@ export interface PlayRecord {
   total_time: number; // 总进度（秒）
   save_time: number; // 记录保存时间（时间戳）
   search_title: string; // 搜索时使用的标题
+  // --- 内容主键 + 防呆相关（可选，向后兼容旧记录）---
+  content_key?: string; // 服务端生成的内容主键（同一内容跨线路唯一）
+  source?: string; // 当前线路源 key
+  resource_id?: string; // 当前线路源内 id
+  douban_id?: number; // 内容身份：豆瓣 id
+  tmdb_id?: number; // 内容身份：TMDB id
+  media_type?: string; // movie | tv
+  watch_session_id?: string; // 本次播放会话 id（用于防呆：区分一次打开与关闭）
+  watch_duration?: number; // 本次会话累计有效播放秒数（不含暂停/拖动）
 }
 
 // 收藏数据结构
@@ -108,16 +117,6 @@ export interface SearchResult {
   quality_tag?: string;
   douban_id?: number;
   tmdb_id?: number;
-  connector_id?: string;
-  connector_type?: 'openlist' | 'emby' | 'jellyfin' | 'xiaoya';
-  source_item_id?: string;
-  private_audio_streams?: Array<{
-    index: number;
-    display_title?: string;
-    language?: string;
-    codec?: string;
-    is_default: boolean;
-  }>;
 }
 
 // 豆瓣数据结构

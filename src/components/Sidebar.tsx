@@ -5,7 +5,6 @@ import {
   Clover,
   Film,
   Home,
-  Library,
   Menu,
   Search,
   Star,
@@ -180,22 +179,6 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
       ]);
     }
 
-    if (runtimeConfig?.PRIVATE_LIBRARY_ENABLED) {
-      setMenuItems((prevItems) => {
-        if (prevItems.some((item) => item.href === '/my-library')) {
-          return prevItems;
-        }
-
-        return [
-          ...prevItems,
-          {
-            icon: Library,
-            label: '我的影库',
-            href: '/my-library',
-          },
-        ];
-      });
-    }
   }, []);
 
   return (

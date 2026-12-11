@@ -2,11 +2,9 @@
 
 import {
   Cat,
-  Cloud,
   Clover,
   Film,
   Home,
-  Library,
   Search,
   Star,
   Tv,
@@ -80,14 +78,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       hoverBg: 'hover:bg-emerald-500/20',
     },
     {
-      icon: Cloud,
-      label: '网盘',
-      href: '/netdisk',
-      activeGradient: 'bg-linear-to-r from-sky-500 to-teal-500',
-      activeTextColor: 'text-white',
-      hoverBg: 'hover:bg-sky-500/20',
-    },
-    {
       icon: Film,
       label: '电影',
       href: '/douban?type=movie',
@@ -145,24 +135,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       });
     }
 
-    if (runtimeConfig?.PRIVATE_LIBRARY_ENABLED) {
-      setNavItems((prevItems) => {
-        if (prevItems.some((item) => item.href === '/my-library')) {
-          return prevItems;
-        }
-        return [
-          ...prevItems,
-          {
-            icon: Library,
-            label: '我的影库',
-            href: '/my-library',
-            activeGradient: 'bg-linear-to-r from-indigo-500 to-blue-600',
-            activeTextColor: 'text-white',
-            hoverBg: 'hover:bg-indigo-500/20',
-          },
-        ];
-      });
-    }
   }, []);
 
   // 判断是否激活
@@ -181,15 +153,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       // 搜索页特殊处理
       if (href === '/search' && decodedActive.startsWith('/search'))
         return true;
-
-      // 网盘页特殊处理
-      if (href === '/netdisk' && decodedActive.startsWith('/netdisk'))
-        return true;
-
-      // 我的影库特殊处理
-      if (href === '/my-library' && decodedActive.startsWith('/my-library')) {
-        return true;
-      }
 
       // 豆瓣分类匹配
       if (

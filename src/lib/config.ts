@@ -3,8 +3,6 @@
 import { db } from '@/lib/db';
 
 import { AdminConfig, SearchResultLoadMode } from './admin.types';
-import { getDefaultPanSouConfig, normalizePanSouConfig } from './pansou';
-import { normalizePrivateLibraryConfig } from './private-library-config';
 
 export interface ApiSite {
   key: string;
@@ -320,7 +318,6 @@ async function getInitConfig(
     SourceConfig: [],
     CustomCategories: [],
     LiveConfig: [],
-    PanSouConfig: getDefaultPanSouConfig(),
     TMDBConfig: {
       ApiKey: process.env.TMDB_API_KEY || '',
       ProxyType: process.env.TMDB_REVERSE_PROXY
@@ -330,9 +327,6 @@ async function getInitConfig(
           : 'direct',
       Proxy: process.env.TMDB_PROXY || '',
       ReverseProxy: process.env.TMDB_REVERSE_PROXY || '',
-    },
-    PrivateLibraryConfig: {
-      connectors: [],
     },
     AdFilterConfig: {
       enabled: true,
@@ -455,7 +449,6 @@ export function getLocalModeConfig(): AdminConfig {
     SourceConfig: [],
     CustomCategories: [],
     LiveConfig: [],
-    PanSouConfig: getDefaultPanSouConfig(),
     TMDBConfig: {
       ApiKey: process.env.TMDB_API_KEY || '',
       ProxyType: process.env.TMDB_REVERSE_PROXY
@@ -465,9 +458,6 @@ export function getLocalModeConfig(): AdminConfig {
           : 'direct',
       Proxy: process.env.TMDB_PROXY || '',
       ReverseProxy: process.env.TMDB_REVERSE_PROXY || '',
-    },
-    PrivateLibraryConfig: {
-      connectors: [],
     },
     AdFilterConfig: {
       enabled: true,
@@ -605,12 +595,6 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       ReverseProxy: process.env.TMDB_REVERSE_PROXY || '',
     };
   }
-
-  adminConfig.PrivateLibraryConfig = normalizePrivateLibraryConfig(
-    adminConfig.PrivateLibraryConfig,
-  );
-
-  adminConfig.PanSouConfig = normalizePanSouConfig(adminConfig.PanSouConfig);
 
   // 站长变更自检
   const ownerUser = process.env.USERNAME;

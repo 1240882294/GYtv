@@ -228,51 +228,6 @@ function savePreferredAudioLang(rawLang?: string) {
   }
 }
 
-function appendAudioStreamIndex(url: string, audioStreamIndex: number): string {
-  if (!url) {
-    return url;
-  }
-
-  try {
-    const base =
-      typeof window !== 'undefined'
-        ? window.location.origin
-        : 'http://localhost';
-    const parsed = new URL(url, base);
-    parsed.searchParams.set('audioStreamIndex', String(audioStreamIndex));
-
-    if (/^https?:\/\//i.test(url)) {
-      return parsed.toString();
-    }
-
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    const separator = url.includes('?') ? '&' : '?';
-    return `${url}${separator}audioStreamIndex=${encodeURIComponent(String(audioStreamIndex))}`;
-  }
-}
-
-function parseAudioStreamIndexFromUrl(url: string): number {
-  if (!url) {
-    return -1;
-  }
-
-  try {
-    const base =
-      typeof window !== 'undefined'
-        ? window.location.origin
-        : 'http://localhost';
-    const parsed = new URL(url, base);
-    const rawValue = parsed.searchParams.get('audioStreamIndex');
-    if (!rawValue || !/^\d+$/.test(rawValue)) {
-      return -1;
-    }
-    return Number(rawValue);
-  } catch {
-    return -1;
-  }
-}
-
 function escapeAudioTrackHtml(rawValue: string): string {
   return rawValue
     .replaceAll('&', '&amp;')
@@ -458,8 +413,6 @@ function PlayPageClient() {
     searchParams.get('source') || '',
   );
   const [currentId, setCurrentId] = useState(searchParams.get('id') || '');
-  const initialPrivateConnectorId = searchParams.get('connectorId') || '';
-  const initialPrivateSourceItemId = searchParams.get('sourceItemId') || '';
 
   // 搜索所需信息
   const [searchTitle] = useState(searchParams.get('stitle') || '');
@@ -482,7 +435,6 @@ function PlayPageClient() {
   const videoYearRef = useRef(videoYear);
   const detailRef = useRef<SearchResult | null>(detail);
   const currentEpisodeIndexRef = useRef(currentEpisodeIndex);
-  const privateProgressSyncRef = useRef<number>(0);
 
   // 同步最新值到 refs
   useEffect(() => {
@@ -568,9 +520,6 @@ function PlayPageClient() {
 
   const audioTracksRef = useRef<AudioTrack[]>([]);
   const currentAudioTrackRef = useRef(-1);
-  const privateProgressPausedRef = useRef(false);
-  const pendingPrivateAudioSwitchRef = useRef(false);
-  const preferredAudioScopeRef = useRef('');
 
   useEffect(() => {
     audioTracksRef.current = audioTracks;
@@ -584,37 +533,6 @@ function PlayPageClient() {
   ) => {
     setToast({ show: true, message, type });
   };
-
-  const isPrivateLibrarySource = (source: string) =>
-    source === 'private_library';
-
-  const getPlayRecordStorageSource = (source: string, _id: string) => {
-    if (!isPrivateLibrarySource(source)) {
-      return source;
-    }
-
-    return 'private_library';
-  };
-
-  const getPrivatePlaybackIdentity = () => {
-    const detailValue = detailRef.current;
-    const connectorId =
-      detailValue?.connector_id ||
-      initialPrivateConnectorId ||
-      currentIdRef.current.split(':')[0];
-    const sourceItemId =
-      detailValue?.source_item_id || initialPrivateSourceItemId;
-
-    return {
-      connectorId,
-      sourceItemId,
-    };
-  };
-
-  const isPrivateEmbyLikeSource =
-    isPrivateLibrarySource(currentSource) &&
-    (detail?.connector_type === 'emby' ||
-      detail?.connector_type === 'jellyfin');
 
   const resetAudioTrackState = useCallback(() => {
     setAudioTracks([]);
@@ -779,105 +697,19 @@ function PlayPageClient() {
 
   useEffect(() => {
     resetAudioTrackState();
-    privateProgressPausedRef.current = false;
-    pendingPrivateAudioSwitchRef.current = false;
-    preferredAudioScopeRef.current = '';
   }, [currentSource, currentId, currentEpisodeIndex, resetAudioTrackState]);
-
-  useEffect(() => {
-    if (!isPrivateEmbyLikeSource || !detail) {
-      return;
-    }
-
-    const rawTracks = detail.private_audio_streams || [];
-    if (rawTracks.length < 2) {
-      resetAudioTrackState();
-      return;
-    }
-
-    const mappedTracks = rawTracks
-      .map((stream, index) => {
-        const parsedIndex = Number(stream.index);
-        if (!Number.isFinite(parsedIndex) || parsedIndex < 0) {
-          return null;
-        }
-
-        return {
-          id: Math.floor(parsedIndex),
-          name: resolveAudioTrackName(
-            stream.display_title,
-            stream.language,
-            index,
-          ),
-          lang: stream.language,
-          isDefault: Boolean(stream.is_default),
-        } as AudioTrack;
-      })
-      .filter((track): track is AudioTrack => Boolean(track))
-      .sort((left, right) => left.id - right.id);
-
-    if (mappedTracks.length < 2) {
-      resetAudioTrackState();
-      return;
-    }
-
-    setAudioTracks(mappedTracks);
-
-    const activeUrl =
-      videoUrl ||
-      detail.episodes?.[currentEpisodeIndex] ||
-      detail.episodes?.[0] ||
-      '';
-    let selectedTrackIndex = parseAudioStreamIndexFromUrl(activeUrl);
-    if (selectedTrackIndex < 0) {
-      selectedTrackIndex =
-        mappedTracks.find((track) => track.isDefault)?.id ?? mappedTracks[0].id;
-    }
-    setCurrentAudioTrack(selectedTrackIndex);
-
-    const preferredAudioLang = loadPreferredAudioLang();
-    if (!preferredAudioLang) {
-      return;
-    }
-
-    const scopeKey = `${detail.connector_id || ''}:${detail.source_item_id || ''}`;
-    if (preferredAudioScopeRef.current === scopeKey) {
-      return;
-    }
-
-    preferredAudioScopeRef.current = scopeKey;
-    const preferredTrack = mappedTracks.find(
-      (track) => normalizeAudioLang(track.lang) === preferredAudioLang,
-    );
-
-    if (!preferredTrack || preferredTrack.id === selectedTrackIndex) {
-      return;
-    }
-
-    const targetUrl = appendAudioStreamIndex(activeUrl, preferredTrack.id);
-    setCurrentAudioTrack(preferredTrack.id);
-    if (targetUrl && targetUrl !== activeUrl) {
-      setVideoUrl(targetUrl);
-    }
-  }, [
-    currentEpisodeIndex,
-    detail,
-    isPrivateEmbyLikeSource,
-    resetAudioTrackState,
-    videoUrl,
-  ]);
 
   useEffect(() => {
     if (!videoUrl) {
       return;
     }
 
-    if (isPrivateEmbyLikeSource || isLikelyHlsUrl(videoUrl)) {
+    if (isLikelyHlsUrl(videoUrl)) {
       return;
     }
 
     resetAudioTrackState();
-  }, [isPrivateEmbyLikeSource, resetAudioTrackState, videoUrl]);
+  }, [resetAudioTrackState, videoUrl]);
 
   const handleAudioTrackSelect = async (track: AudioTrack) => {
     if (typeof track.hlsIndex === 'number') {
@@ -900,28 +732,6 @@ function PlayPageClient() {
       return;
     }
 
-    if (!isPrivateEmbyLikeSource) {
-      return;
-    }
-
-    if (track.id === currentAudioTrackRef.current) {
-      return;
-    }
-
-    const currentTime = artPlayerRef.current?.currentTime || 0;
-    resumeTimeRef.current = currentTime;
-    setCurrentAudioTrack(track.id);
-    savePreferredAudioLang(track.lang);
-
-    const nextUrl = appendAudioStreamIndex(videoUrl, track.id);
-    if (!nextUrl || nextUrl === videoUrl) {
-      return;
-    }
-
-    pendingPrivateAudioSwitchRef.current = true;
-    privateProgressPausedRef.current = true;
-    setIsAudioTrackSwitching(true);
-    setVideoUrl(nextUrl);
   };
 
   const buildAudioTrackControl = () => {
@@ -1885,11 +1695,7 @@ function PlayPageClient() {
 
       try {
         const allRecords = await getAllPlayRecords();
-        const storageSource = getPlayRecordStorageSource(
-          currentSource,
-          currentId,
-        );
-        const key = generateStorageKey(storageSource, currentId);
+        const key = generateStorageKey(currentSource, currentId);
         const record = allRecords[key];
 
         if (record) {
@@ -1962,11 +1768,10 @@ function PlayPageClient() {
       // 清除前一个历史记录
       if (currentSourceRef.current && currentIdRef.current) {
         try {
-          const previousStorageSource = getPlayRecordStorageSource(
+          await deletePlayRecord(
             currentSourceRef.current,
             currentIdRef.current,
           );
-          await deletePlayRecord(previousStorageSource, currentIdRef.current);
           console.log('已清除前一个播放记录');
         } catch (err) {
           console.error('清除播放记录失败:', err);
@@ -2200,12 +2005,7 @@ function PlayPageClient() {
     }
 
     try {
-      const storageSource = getPlayRecordStorageSource(
-        currentSourceRef.current,
-        currentIdRef.current,
-      );
-
-      await savePlayRecord(storageSource, currentIdRef.current, {
+      await savePlayRecord(currentSourceRef.current, currentIdRef.current, {
         title: videoTitleRef.current,
         source_name: detailRef.current?.source_name || '',
         year: detailRef.current?.year,
@@ -2217,20 +2017,6 @@ function PlayPageClient() {
         save_time: Date.now(),
         search_title: searchTitle || videoTitleRef.current,
       });
-
-      if (isPrivateLibrarySource(currentSourceRef.current)) {
-        const { connectorId } = getPrivatePlaybackIdentity();
-        if (connectorId) {
-          try {
-            await deletePlayRecord(
-              `private-progress:${connectorId}`,
-              currentIdRef.current,
-            );
-          } catch {
-            // Ignore legacy cleanup failures.
-          }
-        }
-      }
 
       lastSaveTimeRef.current = Date.now();
       console.log('播放进度已保存:', {
@@ -2244,61 +2030,10 @@ function PlayPageClient() {
     }
   };
 
-  const reportPrivateLibraryProgress = async (
-    event: 'progress' | 'stopped' | 'played' = 'progress',
-    force = false,
-  ) => {
-    if (
-      !isPrivateLibrarySource(currentSourceRef.current) ||
-      !artPlayerRef.current
-    ) {
-      return;
-    }
-
-    if (event === 'progress' && !force && privateProgressPausedRef.current) {
-      return;
-    }
-
-    const now = Date.now();
-    if (!force && now - privateProgressSyncRef.current < 30_000) {
-      return;
-    }
-
-    const { connectorId, sourceItemId } = getPrivatePlaybackIdentity();
-    if (!connectorId || !sourceItemId) {
-      return;
-    }
-
-    const currentTime = Math.max(0, artPlayerRef.current.currentTime || 0);
-    const duration = Math.max(0, artPlayerRef.current.duration || 0);
-
-    const payload = {
-      connectorId,
-      sourceItemId,
-      event,
-      positionTicks: Math.floor(currentTime * 10_000_000),
-      runtimeTicks: Math.floor(duration * 10_000_000),
-      paused: Boolean(artPlayerRef.current.paused),
-    };
-
-    try {
-      await fetch('/api/private-library/progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        keepalive: event !== 'progress',
-      });
-      privateProgressSyncRef.current = now;
-    } catch (error) {
-      console.warn('私人影库进度同步失败:', error);
-    }
-  };
-
   useEffect(() => {
     // 页面即将卸载时保存播放进度和清理资源
     const handleBeforeUnload = () => {
       saveCurrentPlayProgress();
-      reportPrivateLibraryProgress('stopped', true);
       releaseWakeLock();
       cleanupPlayer();
     };
@@ -2307,7 +2042,6 @@ function PlayPageClient() {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         saveCurrentPlayProgress();
-        reportPrivateLibraryProgress('stopped', true);
         releaseWakeLock();
       } else if (document.visibilityState === 'visible') {
         // 页面重新可见时，如果正在播放则重新请求 Wake Lock
@@ -2948,12 +2682,10 @@ function PlayPageClient() {
       artPlayerRef.current.on('pause', () => {
         releaseWakeLock();
         saveCurrentPlayProgress();
-        reportPrivateLibraryProgress('progress', true);
       });
 
       artPlayerRef.current.on('video:ended', () => {
         releaseWakeLock();
-        reportPrivateLibraryProgress('played', true);
       });
 
       // 如果播放器初始化时已经在播放状态，则请求 Wake Lock
@@ -3012,11 +2744,7 @@ function PlayPageClient() {
           artPlayerRef.current.notice.show = '';
         }, 0);
 
-        if (pendingPrivateAudioSwitchRef.current) {
-          pendingPrivateAudioSwitchRef.current = false;
-          privateProgressPausedRef.current = false;
-          setIsAudioTrackSwitching(false);
-        }
+        setIsAudioTrackSwitching(false);
 
         // 隐藏换源加载状态
         setIsVideoLoading(false);
@@ -3077,11 +2805,7 @@ function PlayPageClient() {
 
       artPlayerRef.current.on('error', (err: any) => {
         console.error('播放器错误:', err);
-        if (pendingPrivateAudioSwitchRef.current) {
-          pendingPrivateAudioSwitchRef.current = false;
-          privateProgressPausedRef.current = false;
-          setIsAudioTrackSwitching(false);
-        }
+        setIsAudioTrackSwitching(false);
         if (artPlayerRef.current.currentTime > 0) {
           return;
         }
@@ -3110,7 +2834,6 @@ function PlayPageClient() {
           saveCurrentPlayProgress();
           lastSaveTimeRef.current = now;
         }
-        reportPrivateLibraryProgress('progress');
       });
 
       artPlayerRef.current.on('pause', () => {
@@ -4192,7 +3915,7 @@ function TmdbSupplementPanel({
           </h3>
           <p className='mt-1 text-sm text-gray-500 dark:text-gray-400'>
             显示来自 TMDB
-            的补充简介与更完整的国际元数据，适合欧美、日韩、动漫和私人影库内容。
+            的补充简介与更完整的国际元数据，适合欧美、日韩、动漫等内容。
           </p>
         </div>
         {loading ? (

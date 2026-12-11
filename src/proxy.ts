@@ -133,8 +133,6 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/douban',
     '/play',
     '/source-browser',
-    '/netdisk',
-    '/my-library',
   ];
 
   if (
@@ -158,9 +156,7 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/api/douban',
     '/api/image-proxy',
     '/api/proxy',
-    '/api/pansou',
     '/api/tmdb',
-    '/api/private-library',
     '/api/source-browser',
   ];
 
@@ -268,7 +264,6 @@ function shouldSkipAuth(pathname: string): boolean {
       '/api/admin/site',
       '/api/admin/source',
       '/api/admin/category',
-      '/api/admin/pansou',
       '/api/admin/user',
       '/api/admin/config_file',
       '/api/admin/reset',

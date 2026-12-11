@@ -49,13 +49,17 @@ export async function GET(request: NextRequest) {
     LoginBackground:
       config.SiteConfig.LoginBackground ||
       'https://pan.yyds.nyc.mn/background.png',
-    PrivateLibraryEnabled: Boolean(
-      config.PrivateLibraryConfig?.connectors?.some((item) => item.enabled),
-    ),
     SearchResultLoadMode:
       config.SiteConfig.SearchResultLoadMode === 'pagination'
         ? 'pagination'
         : 'infinite',
+    // 播放记录防呆阈值（秒）：本次会话有效播放不足该值时不写入历史。
+    // 三端统一读取此值，避免各自硬编码。
+    PlayRecordMinWatchSeconds: (() => {
+      const raw = process.env.PLAY_RECORD_MIN_WATCH_SECONDS;
+      const parsed = raw ? Number(raw) : NaN;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
+    })(),
     MinResolution: resolutionFilter.minLevel
       ? formatResolutionLabel(resolutionFilter.minLevel)
       : '',

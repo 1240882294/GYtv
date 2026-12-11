@@ -51,29 +51,11 @@ function createStoredConfig(registrationSettings = {}) {
     SourceConfig: [],
     CustomCategories: [],
     LiveConfig: [],
-    PanSouConfig: {
-      activeNodeId: 'node',
-      nodes: [
-        {
-          id: 'node',
-          name: 'node',
-          serverUrl: 'https://pansou.example.com',
-          token: '',
-          username: '',
-          password: '',
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      ],
-    },
     TMDBConfig: {
       ApiKey: '',
       ProxyType: 'direct',
       Proxy: '',
       ReverseProxy: '',
-    },
-    PrivateLibraryConfig: {
-      connectors: [],
     },
   };
 }

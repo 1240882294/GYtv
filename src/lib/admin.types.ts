@@ -7,39 +7,6 @@ export interface DanmuCustomNode {
   updatedAt: number;
 }
 
-export interface PanSouNode {
-  id: string;
-  name: string;
-  serverUrl: string;
-  token: string;
-  username: string;
-  password: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface PrivateLibraryConnector {
-  id: string;
-  name: string;
-  displayName?: string;
-  type: 'openlist' | 'emby' | 'jellyfin' | 'xiaoya';
-  enabled: boolean;
-  serverUrl: string;
-  token: string;
-  alistToken?: string;
-  username?: string;
-  password?: string;
-  rootPath?: string;
-  userId?: string;
-  libraryFilter?: string[];
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface PrivateLibraryConfig {
-  connectors: PrivateLibraryConnector[];
-}
-
 export type SearchResultLoadMode = 'infinite' | 'pagination';
 
 export interface AdminConfig {
@@ -124,17 +91,12 @@ export interface AdminConfig {
     simplifiedTraditional: 'default' | 'simplified' | 'traditional';
     customNodes?: DanmuCustomNode[];
   };
-  PanSouConfig?: {
-    activeNodeId: string;
-    nodes: PanSouNode[];
-  };
   TMDBConfig?: {
     ApiKey: string;
     ProxyType: 'direct' | 'forward' | 'reverse';
     Proxy: string;
     ReverseProxy: string;
   };
-  PrivateLibraryConfig?: PrivateLibraryConfig;
   AdFilterConfig?: {
     enabled: boolean;
   };
