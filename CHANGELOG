@@ -1,3 +1,14 @@
+## [1.5.2] - 2026-12-12 🧹 直播/TVBox/弹幕从源码彻底移除
+
+### 🔥 破坏性清理
+
+- **删除接口**: `/api/live/*`、`/api/admin/live/*`、`/api/tvbox/*`、`/api/danmu-external/*`、`/api/admin/danmu/*` 全部移除，不再有对应路由。
+- **删除页面与组件**: `/live` 页面、`LiveSourceConfig`、`DanmuConfigComponent`、`DanmuManualMatchModal`、`useDanmu`、`lib/tvbox-utils` 一并删除。
+- **播放页**: 弹幕插件、弹幕悬浮条、手动匹配、自动重试逻辑全部移除，播放器不再加载弹幕插件。
+- **定时任务**: 取消直播源自动刷新，只保留配置订阅与观看记录清理。
+- **导航与白名单**: 移除 `/live` 入口、`/api/live`、`/api/tvbox`、`/api/danmu-external` 的公开路径与免鉴权规则。
+- **版本号**: 1.5.1 → 1.5.2，`VERSION.txt` 同步更新。
+
 ## [1.5.1] - 2026-12-12 🎛️ GYtv 定制版：下线直播/TVBox/弹幕，接入自有更新通道
 
 ### ✨ 变更

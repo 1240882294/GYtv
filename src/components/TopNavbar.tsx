@@ -136,8 +136,6 @@ function computeActiveKey(pathname: string, type: string | null): string {
       return 'netdisk';
     case '/source-browser':
       return 'source-browser';
-    case '/live':
-      return 'live';
     case '/my-library':
       return 'my-library';
     default:

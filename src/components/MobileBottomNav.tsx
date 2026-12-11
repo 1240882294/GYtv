@@ -186,9 +186,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       if (href === '/netdisk' && decodedActive.startsWith('/netdisk'))
         return true;
 
-      // 直播页特殊处理
-      if (href === '/live' && decodedActive.startsWith('/live')) return true;
-
       // 我的影库特殊处理
       if (href === '/my-library' && decodedActive.startsWith('/my-library')) {
         return true;
