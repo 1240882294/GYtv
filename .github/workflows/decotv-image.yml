@@ -18,7 +18,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/decotv
-  VERSION: v1.5.0
+  VERSION: v1.5.1
 
 jobs:
   # 两个架构各自在原生 runner 上构建，避免 QEMU 模拟导致构建时间翻几倍
@@ -50,6 +50,9 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            NEXT_PUBLIC_UPDATE_REPO=1240882294/GYtv
+            NEXT_PUBLIC_UPDATE_REF=main
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
 

@@ -7,7 +7,6 @@ import {
   Film,
   Home,
   Library,
-  Radio,
   Search,
   Star,
   Tv,
@@ -119,14 +118,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       activeGradient: 'bg-linear-to-r from-amber-400 to-orange-500',
       activeTextColor: 'text-white',
       hoverBg: 'hover:bg-amber-500/20',
-    },
-    {
-      icon: Radio,
-      label: '直播',
-      href: '/live',
-      activeGradient: 'bg-linear-to-r from-red-500 to-pink-500',
-      activeTextColor: 'text-white',
-      hoverBg: 'hover:bg-red-500/20',
     },
   ]);
 

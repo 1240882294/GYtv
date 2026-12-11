@@ -52,6 +52,7 @@ import {
 } from '@/lib/utils';
 import { isIOSPlatform, useCast } from '@/hooks/useCast';
 import { type DanmuItem, useDanmu } from '@/hooks/useDanmu';
+import { FEATURES } from '@/lib/features';
 import { type DoubanCelebrity, useDoubanInfo } from '@/hooks/useDoubanInfo';
 
 import type {
@@ -3301,10 +3302,12 @@ function PlayPageClient() {
             },
           },
         ],
-        // 弹幕插件 - 只保留原生蓝色设置与发弹幕 UI
-        plugins: [
-          // NOTE: 从 localStorage 读取用户上次的弹幕偏好设置
-          artplayerPluginDanmuku(
+        // 弹幕插件 - 只保留原生蓝色设置与发弹幕 UI（GYtv：弹幕关闭时整体不挂载）
+        plugins: !FEATURES.danmaku
+          ? []
+          : [
+              // NOTE: 从 localStorage 读取用户上次的弹幕偏好设置
+              artplayerPluginDanmuku(
             (() => {
               const savedSettings = loadDanmukuSettings();
               return {
@@ -3324,10 +3327,10 @@ function PlayPageClient() {
                 heatmap: false,
                 visible: savedSettings.visible,
                 emitter: true,
-              };
-            })(),
-          ),
-        ],
+                };
+              })(),
+            ),
+          ],
       });
 
       // Apply DecoDock glassmorphism theme
@@ -3954,7 +3957,9 @@ function PlayPageClient() {
 
                 <div
                   ref={danmuMetaWrapRef}
-                  className='absolute top-3 right-3 z-40 flex items-end gap-2'
+                  className={`absolute top-3 right-3 z-40 flex items-end gap-2 ${
+                    FEATURES.danmaku ? '' : 'hidden'
+                  }`}
                 >
                   <div className='flex max-w-[80vw] items-center gap-2 rounded-full border border-white/20 bg-black/75 px-3 py-1.5 text-white shadow-lg md:max-w-90'>
                     <div className='min-w-0'>

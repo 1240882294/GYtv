@@ -3,6 +3,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { FEATURES } from '@/lib/features';
+
 export interface DanmuItem {
   time: number;
   text: string;
@@ -175,6 +177,14 @@ export function useDanmu(params: UseDanmuParams): UseDanmuResult {
       throwOnError?: boolean;
       manualOverride?: DanmuManualOverride | null;
     }): Promise<number> => {
+      // GYtv：弹幕功能关闭时直接返回空列表，不发起任何弹幕请求
+      if (!FEATURES.danmaku) {
+        setDanmuList([]);
+        setMatchInfo(null);
+        setLoadMeta({ source: 'empty', loadedAt: null, count: 0 });
+        return 0;
+      }
+
       const force = options?.force === true;
       const retryOnEmpty = options?.retryOnEmpty !== false;
       const cacheKey = getCacheKey();

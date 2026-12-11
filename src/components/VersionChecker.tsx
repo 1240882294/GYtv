@@ -219,7 +219,7 @@ export default function VersionChecker() {
 
             <a
               href={
-                remote.downloadUrl || 'https://github.com/Decohererk/DecoTV'
+                remote.downloadUrl || 'https://github.com/1240882294/GYtv/releases'
               }
               target='_blank'
               rel='noopener noreferrer'

@@ -11,7 +11,6 @@ import {
   Film,
   Home,
   Library,
-  Radio,
   Search,
   Tv,
 } from 'lucide-react';
@@ -119,15 +118,6 @@ const BASE_NAV_ITEMS: NavItem[] = [
     chip: 'chip-show',
     type: 'douban',
     doubanType: 'show',
-    openInNewTab: false,
-  },
-  {
-    key: 'live',
-    href: '/live',
-    icon: Radio,
-    label: '\u76f4\u64ad',
-    chip: 'chip-live',
-    type: 'exact',
     openInNewTab: false,
   },
 ];
