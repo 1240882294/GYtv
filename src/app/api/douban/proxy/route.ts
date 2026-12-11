@@ -3,6 +3,12 @@ import * as cheerio from 'cheerio';
 import { unstable_cache } from 'next/cache';
 import { NextRequest, NextResponse } from 'next/server';
 
+import {
+  isSubjectStale,
+  readSubjectCache,
+  writeSubjectCache,
+} from '@/lib/media-cache';
+
 export const runtime = 'nodejs';
 
 // API Keys (备用，主要使用爬虫)
@@ -90,29 +96,17 @@ function proxyImageUrl(url: string | undefined | null): string {
       return normalizedUrl;
     }
 
-    // 豆瓣图片统一走 cmliussss，避免防盗链
-    if (hostname.endsWith('doubanio.com')) {
+    // 豆瓣图片统一走本地代理，由服务端下载并缓存到磁盘
+    // （不再依赖 cmliussss 第三方代理，断网/限流时仍可显示已缓存海报）
+    if (hostname.endsWith('doubanio.com') || hostname.endsWith('douban.com')) {
       parsedUrl.protocol = 'https:';
-      parsedUrl.hostname = 'img.doubanio.cmliussss.net';
-      return parsedUrl.toString();
-    }
-
-    // 其他 douban.com 图片走本地代理
-    if (hostname.endsWith('douban.com')) {
-      return `/api/image-proxy?url=${encodeURIComponent(normalizedUrl)}`;
+      return `/api/image-proxy?url=${encodeURIComponent(parsedUrl.toString())}`;
     }
   } catch {
     // 忽略 URL 解析错误，继续走字符串规则
   }
 
-  if (normalizedUrl.includes('doubanio.com')) {
-    return normalizedUrl.replace(
-      /https?:\/\/[^/]*doubanio\.com/gi,
-      'https://img.doubanio.cmliussss.net',
-    );
-  }
-
-  if (normalizedUrl.includes('douban.com')) {
+  if (normalizedUrl.includes('doubanio.com') || normalizedUrl.includes('douban.com')) {
     return `/api/image-proxy?url=${encodeURIComponent(normalizedUrl)}`;
   }
 
@@ -235,6 +229,7 @@ const runtimeSubjectCache = new Map<
   { data: ScrapedFullData; expiresAt: number }
 >();
 const runtimeRefreshAtMap = new Map<string, number>();
+const backgroundRefreshing = new Set<string>();
 
 function getRuntimeSubjectCache(subjectId: string): ScrapedFullData | null {
   const cached = runtimeSubjectCache.get(subjectId);
@@ -246,14 +241,55 @@ function getRuntimeSubjectCache(subjectId: string): ScrapedFullData | null {
   return cached.data;
 }
 
+/**
+ * 写入内存缓存，persist=true 时同步落盘（7 天有效期由 media-cache 维护）
+ */
 function setRuntimeSubjectCache(
   subjectId: string,
   data: ScrapedFullData,
+  persist = true,
 ): void {
   runtimeSubjectCache.set(subjectId, {
     data,
     expiresAt: Date.now() + RUNTIME_SUBJECT_CACHE_TTL_MS,
   });
+  if (persist) {
+    // 落盘失败不影响主流程
+    void writeSubjectCache(subjectId, data);
+  }
+}
+
+/**
+ * 读取磁盘持久缓存（重启后依然可用，豆瓣限流时的兜底）
+ */
+async function getPersistentSubjectCache(
+  subjectId: string,
+): Promise<{ data: ScrapedFullData; stale: boolean } | null> {
+  const record = await readSubjectCache<ScrapedFullData>(subjectId);
+  if (!record) return null;
+  return { data: record.data, stale: isSubjectStale(record.savedAt) };
+}
+
+/**
+ * 后台刷新：不阻塞当前请求响应
+ */
+function refreshSubjectInBackground(subjectId: string): void {
+  if (backgroundRefreshing.has(subjectId)) return;
+  backgroundRefreshing.add(subjectId);
+  void (async () => {
+    try {
+      const fresh = await getDoubanDataWithFallback(subjectId);
+      setRuntimeSubjectCache(subjectId, fresh);
+      console.log(`[Douban Proxy] 后台刷新完成: ${subjectId}`);
+    } catch (error) {
+      console.warn(
+        `[Douban Proxy] 后台刷新失败（继续使用旧缓存）: ${subjectId}`,
+        error instanceof Error ? error.message : error,
+      );
+    } finally {
+      backgroundRefreshing.delete(subjectId);
+    }
+  })();
 }
 
 function shouldRefreshSubject(subjectId: string): boolean {
@@ -1625,6 +1661,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const path = searchParams.get('path');
     const forceKeyType = searchParams.get('type');
+    const forceRefresh = searchParams.get('refresh') === '1';
 
     if (!path) {
       return NextResponse.json(
@@ -1644,23 +1681,83 @@ export async function GET(request: NextRequest) {
 
       switch (scrapeType) {
         case 'full': {
-          const runtimeCached = getRuntimeSubjectCache(subjectId);
-          let rawData = runtimeCached || (await scrapeDoubanData(subjectId));
-          // 旧缓存里可能没有演员头像，命中时主动绕过缓存刷新一次
+          let rawData: ScrapedFullData | null = getRuntimeSubjectCache(subjectId);
+          let needsPersist = false;
+
+          // 强制刷新（cron 每周更新时使用）：跳过缓存直接抓取
+          if (forceRefresh) {
+            console.log(`[Douban Proxy] 强制刷新: ${subjectId}`);
+            try {
+              const fresh = await getDoubanDataWithFallback(subjectId);
+              if (fresh) {
+                rawData = fresh;
+                needsPersist = true;
+              }
+            } catch (error) {
+              console.warn(
+                `[Douban Proxy] 强制刷新失败，回退缓存: ${subjectId}`,
+                error instanceof Error ? error.message : error,
+              );
+            }
+          }
+
+          // 内存未命中 → 查磁盘持久缓存（重启/限流兜底）
+          if (!rawData) {
+            const disk = await getPersistentSubjectCache(subjectId);
+            if (disk) {
+              rawData = disk.data;
+              // 放进内存但不再重复落盘
+              setRuntimeSubjectCache(subjectId, rawData, false);
+              console.log(
+                `[Douban Proxy] 命中磁盘缓存: ${subjectId}（${disk.stale ? '已满 7 天' : '有效'}）`,
+              );
+              if (disk.stale) {
+                refreshSubjectInBackground(subjectId);
+              }
+            }
+          }
+
+          // 完全未命中 → 实时抓取
+          if (!rawData) {
+            try {
+              rawData = await scrapeDoubanData(subjectId);
+              needsPersist = true;
+            } catch (error) {
+              console.warn(
+                `[Douban Proxy] 抓取失败且无缓存，返回空结构: ${subjectId}`,
+                error instanceof Error ? error.message : error,
+              );
+              rawData = buildEmptyScrapedData(subjectId);
+            }
+          }
+
+          // 旧缓存里可能没有演员头像，冷却期外主动刷新一次
           if (!hasCelebrityAvatar(rawData)) {
             if (shouldRefreshSubject(subjectId)) {
               console.warn(
                 `[Douban Proxy] 缓存数据缺少演职员头像，触发实时刷新: ${subjectId}`,
               );
-              rawData = await getDoubanDataWithFallback(subjectId);
-              setRuntimeSubjectCache(subjectId, rawData);
+              try {
+                const refreshed = await getDoubanDataWithFallback(subjectId);
+                if (refreshed) {
+                  rawData = refreshed;
+                  needsPersist = true;
+                }
+              } catch (error) {
+                console.warn(
+                  `[Douban Proxy] 刷新头像失败，沿用现有数据: ${subjectId}`,
+                  error instanceof Error ? error.message : error,
+                );
+              }
             } else {
               console.log(
-                `[Douban Proxy] 缺头像数据刷新冷却中，直接使用热缓存: ${subjectId}`,
+                `[Douban Proxy] 缺头像数据刷新冷却中，直接使用缓存: ${subjectId}`,
               );
             }
-          } else {
-            setRuntimeSubjectCache(subjectId, rawData);
+          }
+
+          if (needsPersist) {
+            setRuntimeSubjectCache(subjectId, rawData, true);
           }
 
           // 应用图片代理转换，解决防盗链问题

@@ -6,16 +6,20 @@ import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
+import { isSubjectStale, listCachedSubjects } from '@/lib/media-cache';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
+
+/** 单次 cron 最多刷新多少条豆瓣缓存，避免长时间占用 */
+const DOUBAN_REFRESH_BATCH = 60;
 
 export async function GET(request: NextRequest) {
   console.log(request.url);
   try {
     console.log('Cron job triggered:', new Date().toISOString());
 
-    cronJob();
+    cronJob(request);
 
     return NextResponse.json({
       success: true,
@@ -37,9 +41,106 @@ export async function GET(request: NextRequest) {
   }
 }
 
-async function cronJob() {
+async function cronJob(request: NextRequest) {
   await refreshConfig();
   await refreshRecordAndFavorites();
+  await refreshDoubanCache(request);
+}
+
+/**
+ * 内部请求自己，需要带上认证 cookie
+ */
+async function getInternalAuthCookie(origin: string): Promise<string | null> {
+  const username = process.env.USERNAME;
+  const password = process.env.PASSWORD;
+  if (!username || !password) return null;
+  try {
+    const res = await fetch(`${origin}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const raw = res.headers.get('set-cookie') || '';
+    const matched = raw.match(/auth=([^;]+)/);
+    return matched ? `auth=${matched[1]}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 每周刷新豆瓣缓存
+ * 遍历磁盘缓存目录，把超过 7 天的条目重新抓取一遍。
+ * 在豆瓣限流之前就完成更新，保证任何时候都有可用数据。
+ */
+async function refreshDoubanCache(request: NextRequest) {
+  try {
+    const entries = await listCachedSubjects();
+    if (entries.length === 0) {
+      console.log('[Cron] 豆瓣缓存为空，跳过刷新');
+      return;
+    }
+
+    const stale = entries.filter((item) => isSubjectStale(item.savedAt));
+    if (stale.length === 0) {
+      console.log(`[Cron] 豆瓣缓存 ${entries.length} 条，全部在有效期内`);
+      return;
+    }
+
+    const batch = stale.slice(0, DOUBAN_REFRESH_BATCH);
+    console.log(
+      `[Cron] 豆瓣缓存过期 ${stale.length}/${entries.length} 条，本次刷新 ${batch.length} 条`,
+    );
+
+    const origin = new URL(request.url).origin;
+    const cookie = await getInternalAuthCookie(origin);
+    if (!cookie) {
+      console.warn('[Cron] 无法获取内部认证 cookie，跳过豆瓣缓存刷新');
+      return;
+    }
+
+    let ok = 0;
+    let failed = 0;
+
+    for (const item of batch) {
+      try {
+        const target = `${origin}/api/douban/proxy?path=${encodeURIComponent(
+          `/movie/subject/${item.id}/`,
+        )}&refresh=1`;
+        const res = await fetch(target, {
+          headers: { Cookie: cookie },
+          signal: AbortSignal.timeout(45000),
+        });
+        if (res.ok) {
+          ok += 1;
+        } else {
+          failed += 1;
+          console.warn(`[Cron] 刷新失败 ${res.status}: ${item.id}`);
+        }
+      } catch (error) {
+        failed += 1;
+        console.warn(
+          `[Cron] 刷新异常: ${item.id}`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+      // 节流：避免短时间内大量请求触发豆瓣风控
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+
+    console.log(
+      `[Cron] 豆瓣缓存刷新完成: 成功 ${ok} / 失败 ${failed} / 剩余待刷新 ${
+        stale.length - batch.length
+      }`,
+    );
+  } catch (error) {
+    console.warn(
+      '[Cron] 豆瓣缓存刷新任务异常:',
+      error instanceof Error ? error.message : error,
+    );
+  }
 }
 
 async function refreshConfig() {

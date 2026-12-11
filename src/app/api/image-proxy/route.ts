@@ -2,6 +2,13 @@ import { NextResponse } from 'next/server';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
+import {
+  detectImageType,
+  imageCacheKey,
+  readImageCache,
+  writeImageCache,
+} from '@/lib/media-cache';
+
 export const runtime = 'nodejs';
 
 const IMAGE_PROXY_TIMEOUT_MS = 8000;
@@ -128,64 +135,6 @@ async function fetchImageWithRedirects(
   return response;
 }
 
-function looksLikeImage(buffer: Uint8Array): boolean {
-  if (buffer.length < 4) return false;
-
-  return (
-    (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
-    (buffer[0] === 0x89 &&
-      buffer[1] === 0x50 &&
-      buffer[2] === 0x4e &&
-      buffer[3] === 0x47) ||
-    (buffer[0] === 0x47 &&
-      buffer[1] === 0x49 &&
-      buffer[2] === 0x46 &&
-      buffer[3] === 0x38) ||
-    (buffer[0] === 0x52 &&
-      buffer[1] === 0x49 &&
-      buffer[2] === 0x46 &&
-      buffer[3] === 0x46) ||
-    (buffer[0] === 0x3c &&
-      buffer[1] === 0x73 &&
-      buffer[2] === 0x76 &&
-      buffer[3] === 0x67)
-  );
-}
-
-function rebuildStream(
-  firstChunk: Uint8Array | undefined,
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (firstChunk) {
-        controller.enqueue(firstChunk);
-      }
-
-      const pump = (): void => {
-        reader
-          .read()
-          .then(({ done, value }) => {
-            if (done) {
-              controller.close();
-              return;
-            }
-            if (value) {
-              controller.enqueue(value);
-            }
-            pump();
-          })
-          .catch((error) => controller.error(error));
-      };
-
-      pump();
-    },
-    cancel() {
-      return reader.cancel();
-    },
-  });
-}
-
 // OrionTV 兼容接口
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -205,6 +154,20 @@ export async function GET(request: Request) {
       400,
       error instanceof Error ? error.message : undefined,
     );
+  }
+
+  // ===== 本地磁盘缓存优先 =====
+  const cacheKey = imageCacheKey(parsedUrl.toString());
+  const cachedImage = await readImageCache(cacheKey);
+  if (cachedImage) {
+    return new Response(new Uint8Array(cachedImage.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': cachedImage.mime,
+        'Cache-Control': `public, max-age=${IMAGE_CACHE_SECONDS}, s-maxage=${IMAGE_CACHE_SECONDS}, immutable`,
+        'X-Image-Cache': 'HIT',
+      },
+    });
   }
 
   const controller = new AbortController();
@@ -233,17 +196,21 @@ export async function GET(request: Request) {
       return jsonError('Image response has no body', 502);
     }
 
-    const reader = imageResponse.body.getReader();
-    const first = await reader.read();
-    const firstChunk = first.value;
+    const buffer = new Uint8Array(await imageResponse.arrayBuffer());
+    if (buffer.byteLength === 0) {
+      return jsonError('Upstream image is empty', 502);
+    }
 
-    if (!contentType && firstChunk && !looksLikeImage(firstChunk)) {
-      await reader.cancel().catch(() => undefined);
+    const detected = detectImageType(buffer);
+    if (!detected && !contentType.toLowerCase().startsWith('image/')) {
       return jsonError('Upstream response is not a recognizable image', 415);
     }
 
+    // 落盘，后续请求直接命中，不再依赖外网
+    await writeImageCache(cacheKey, buffer);
+
     const headers = new Headers();
-    headers.set('Content-Type', contentType || 'application/octet-stream');
+    headers.set('Content-Type', detected?.mime || contentType || 'image/jpeg');
     headers.set(
       'Cache-Control',
       `public, max-age=${IMAGE_CACHE_SECONDS}, s-maxage=${IMAGE_CACHE_SECONDS}, immutable`,
@@ -254,14 +221,12 @@ export async function GET(request: Request) {
       `public, s-maxage=${IMAGE_CACHE_SECONDS}`,
     );
     headers.set('Netlify-Vary', 'query');
+    headers.set('X-Image-Cache', 'MISS');
 
-    return new Response(
-      rebuildStream(first.done ? undefined : firstChunk, reader),
-      {
-        status: 200,
-        headers,
-      },
-    );
+    return new Response(buffer, {
+      status: 200,
+      headers,
+    });
   } catch (error) {
     const aborted =
       error instanceof DOMException && error.name === 'AbortError';

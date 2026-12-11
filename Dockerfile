@@ -82,8 +82,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 # 预创建服务端转存目录，确保非 root 用户可写。
-RUN mkdir -p /app/.cache/ffmpeg-downloads \
-  && chown -R nextjs:nodejs /app/.cache
+RUN mkdir -p /app/.cache/ffmpeg-downloads /app/data/cache/douban/subjects /app/data/cache/douban/images \
+  && chown -R nextjs:nodejs /app/.cache /app/data
 
 # 切换到非特权用户
 USER nextjs
