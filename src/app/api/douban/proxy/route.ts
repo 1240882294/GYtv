@@ -1653,6 +1653,70 @@ function selectApiKey(path: string): string {
 }
 
 /**
+ * 剧集基础信息（只取集数，不含播放链路）
+ *
+ * 详情页需要「共多少集」时，如果等资源站返回会很慢；豆瓣 rexxar 的 tv/{id}
+ * 直接带 episodes_count / episodes_info，命中后详情页可以先把集数格子铺出来。
+ * 内存缓存 12 小时，避免每次进详情都打豆瓣。
+ */
+type TvInfo = {
+  id: string;
+  title: string;
+  episodes_count: number;
+  episodes_info: string;
+  year: string;
+};
+
+const tvInfoCache = new Map<string, { at: number; data: TvInfo }>();
+const TV_INFO_TTL_MS = 12 * 60 * 60 * 1000;
+
+async function fetchTvInfo(id: string): Promise<TvInfo | null> {
+  const cached = tvInfoCache.get(id);
+  if (cached && Date.now() - cached.at < TV_INFO_TTL_MS) return cached.data;
+
+  const urls = [
+    `https://m.douban.com/rexxar/api/v2/tv/${id}`,
+    `https://frodo.douban.com/api/v2/tv/${id}?apiKey=${FRODO_API_KEY}`,
+  ];
+  const headers: Record<string, string> = {
+    'User-Agent':
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+    Referer: 'https://m.douban.com/tv/',
+    Accept: 'application/json',
+  };
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) continue;
+      const o = (await res.json()) as {
+        title?: string;
+        episodes_count?: number;
+        episodes_info?: string;
+        year?: string;
+      };
+      const count = Number(o?.episodes_count) || 0;
+      if (count <= 0) continue;
+      const data: TvInfo = {
+        id,
+        title: String(o?.title || ''),
+        episodes_count: count,
+        episodes_info: String(o?.episodes_info || ''),
+        year: String(o?.year || ''),
+      };
+      tvInfoCache.set(id, { at: Date.now(), data });
+      return data;
+    } catch {
+      // 换下一个源
+    }
+  }
+  return null;
+}
+
+/**
  * GET /api/douban/proxy
  * 豆瓣数据代理 (智能爬虫 + 24小时缓存)
  */
@@ -1668,6 +1732,22 @@ export async function GET(request: NextRequest) {
         { error: '缺少必要参数: path', code: 400 },
         { status: 400 },
       );
+    }
+
+    // 剧集集数（详情页秒出集数用）：path = tv/{id}
+    const tvMatch = path.match(/^tv\/(\d+)\/?$/);
+    if (tvMatch) {
+      const info = await fetchTvInfo(tvMatch[1]);
+      if (!info) {
+        return NextResponse.json(
+          { error: '豆瓣暂无该剧集信息' },
+          { status: 404 },
+        );
+      }
+      return NextResponse.json(info, {
+        status: 200,
+        headers: { 'Cache-Control': 'public, max-age=3600' },
+      });
     }
 
     const scrapeType = needsScraping(path);
