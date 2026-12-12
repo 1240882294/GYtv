@@ -244,6 +244,10 @@ function shouldSkipAuth(pathname: string): boolean {
     '/screenshot.png',
     '/api/proxy/m3u8-filter',
     '/api/proxy/m3u8-asset',
+    // 图片代理：只抓公网图片（已做私网/SSRF 拦截），不含任何用户数据。
+    // 原生 App 的图片控件（Glide / ArkUI Image）不会带 Cookie，必须免登录，
+    // 否则三端所有海报都会 401 变成灰块。
+    '/api/image-proxy',
     '/register', // 允许访问注册页面
   ];
 

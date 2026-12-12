@@ -181,6 +181,9 @@ export async function saveRelease(input: UploadInput): Promise<ReleaseRecord> {
   };
 
   config.releases[input.platform] = record;
+  // 「上传并发布」就该真的对外发布：否则管理员传完包却收不到推送，
+  // 客户端只会显示「已是最新版本」，很难看出是总开关没开。
+  config.enabled = true;
   await writeReleaseConfig(config);
 
   // 旧包删除放到清单落盘之后，失败不影响本次发布
