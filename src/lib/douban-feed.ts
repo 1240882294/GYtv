@@ -28,6 +28,7 @@ import {
 export const FEED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const FEED_PAGE_SIZE = 20;
 const FEED_FETCH_PAGES = 3; // 每频道缓存 60 条，客户端分页从缓存切片
+const FEED_MIN_ITEMS = FEED_PAGE_SIZE * FEED_FETCH_PAGES; // 低于这个数视为缓存不完整，需要补齐
 
 export type FeedChannel =
   | 'hot_tv'
@@ -174,15 +175,25 @@ async function fetchRexxarChannel(
     if (options.sort) params.set('sort', options.sort);
 
     const url = `https://m.douban.com/rexxar/api/v2/${kind}/recommend?${params.toString()}`;
-    const result = await fetchDoubanJson<{ items?: RexxarItem[] }>(
-      url,
-      proxyConfig,
-    );
-    const batch = normalizeRexxar(result.data?.items || []);
-    collected.push(...batch);
-    if (batch.length < FEED_PAGE_SIZE) break;
+    try {
+      const result = await fetchDoubanJson<{ items?: RexxarItem[] }>(
+        url,
+        proxyConfig,
+      );
+      const raw = result.data?.items || [];
+      collected.push(...normalizeRexxar(raw));
+      // 用「原始条数」判断是否还有下一页：过滤掉非影视条目后可能不足 20，
+      // 但上游其实还有数据，不能因此提前结束（否则首页只能翻一页）。
+      if (raw.length < FEED_PAGE_SIZE) break;
+    } catch (error) {
+      console.warn(
+        `[DoubanFeed] ${kind} 第 ${page + 1} 页拉取失败，停止翻页:`,
+        error instanceof Error ? error.message : error,
+      );
+      break;
+    }
   }
-  return dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES);
+  return dedupeById(collected).slice(0, FEED_MIN_ITEMS);
 }
 
 async function fetchTop250(request?: Request): Promise<FeedItem[]> {
@@ -192,30 +203,38 @@ async function fetchTop250(request?: Request): Promise<FeedItem[]> {
     const url =
       'https://movie.douban.com/j/search_subjects?type=movie&tag=top250' +
       `&sort=recommend&page_limit=${FEED_PAGE_SIZE}&page_start=${page * FEED_PAGE_SIZE}`;
-    const result = await fetchDoubanJson<{
-      subjects?: Array<{
-        id: string;
-        title: string;
-        rate?: string;
-        cover?: string;
-      }>;
-    }>(url, proxyConfig);
-    const list = result.data?.subjects || [];
-    collected.push(
-      ...list
-        .map((s) => ({
-          id: String(s.id || ''),
-          title: s.title || '',
-          poster: s.cover || '',
-          rate: s.rate || '',
-          year: '',
-          kind: 'movie' as const,
-        }))
-        .filter((item) => item.id && item.title),
-    );
-    if (list.length < FEED_PAGE_SIZE) break;
+    try {
+      const result = await fetchDoubanJson<{
+        subjects?: Array<{
+          id: string;
+          title: string;
+          rate?: string;
+          cover?: string;
+        }>;
+      }>(url, proxyConfig);
+      const list = result.data?.subjects || [];
+      collected.push(
+        ...list
+          .map((s) => ({
+            id: String(s.id || ''),
+            title: s.title || '',
+            poster: s.cover || '',
+            rate: s.rate || '',
+            year: '',
+            kind: 'movie' as const,
+          }))
+          .filter((item) => item.id && item.title),
+      );
+      if (list.length < FEED_PAGE_SIZE) break;
+    } catch (error) {
+      console.warn(
+        `[DoubanFeed] Top250 第 ${page + 1} 页拉取失败，停止翻页:`,
+        error instanceof Error ? error.message : error,
+      );
+      break;
+    }
   }
-  return dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES);
+  return dedupeById(collected).slice(0, FEED_MIN_ITEMS);
 }
 
 function dedupeById(items: FeedItem[]): FeedItem[] {
@@ -364,7 +383,10 @@ export async function getChannelData(
   const entry = file.channels[channel];
   const expired = isExpired(entry?.fetchedAt);
 
-  if (entry && entry.items.length > 0 && !expired) {
+  // 旧缓存可能只有一页（20 条），此时即使没过期也回源补齐到 60 条，
+  // 否则客户端滚到底就再也翻不出下一页。
+  const incomplete = (entry?.items.length ?? 0) < FEED_MIN_ITEMS;
+  if (entry && entry.items.length > 0 && !expired && !incomplete) {
     return {
       channel,
       label: FEED_CHANNEL_LABELS[channel],
