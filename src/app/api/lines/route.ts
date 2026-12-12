@@ -9,14 +9,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { resolveAdultFilter } from '@/lib/adult-filter';
+import { cachedJson } from '@/lib/api-cache';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
+import { featureGuard } from '@/lib/feature-guard';
 import {
   generateContentKey,
   normalizeTitle,
 } from '@/lib/content-key';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
-import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
 import { rankSearchResults } from '@/lib/search-ranking';
 import { SearchResult } from '@/lib/types';
 import { yellowWords } from '@/lib/yellow';
@@ -54,6 +55,9 @@ function yearMatches(a: string, b: string): boolean {
 }
 
 export async function GET(request: NextRequest) {
+  const disabled = featureGuard('lines');
+  if (disabled) return disabled;
+
   const auth = verifyApiAuth(request);
   if (!auth.isValid) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -84,57 +88,74 @@ export async function GET(request: NextRequest) {
   if (shouldFilterAdult) apiSites = apiSites.filter((s) => !s.is_adult);
 
   try {
-    const searchPromises = apiSites.map((site) =>
-      Promise.race([
-        searchFromApi(site, q),
-        new Promise<SearchResult[]>((_, reject) =>
-          setTimeout(() => reject(new Error('timeout')), 20000),
-        ),
-      ]).catch(() => [] as SearchResult[]),
+    // 线路聚合要对所有资源站并发搜索，历史上每站超时高达 20 秒，
+    // 手机端点海报进详情时会非常慢。这里做两件事：
+    //  1) 单站超时从 20s 降到 8s（慢站直接放弃，不拖累整体）
+    //  2) 聚合结果走两级缓存（内存+Redis）：30 分钟内二次进入同一部剧瞬开，
+    //     过期后 12 小时内先返旧数据、后台刷新（stale-while-revalidate）。
+    // 缓存的是"原始 lines 结构"（不含代理地址），重写代理 URL 放到缓存之后，
+    // 保证不同 host / adfilter 参数的请求都能复用同一份缓存。
+    const cacheKey = `lines:${q}:${year}:${type}:${shouldFilterAdult ? 'adult-off' : 'adult-on'}`;
+    const { data: lines, meta } = await cachedJson(
+      cacheKey,
+      { ttl: 1800, stale: 12 * 3600 },
+      async () => {
+        const searchPromises = apiSites.map((site) =>
+          Promise.race([
+            searchFromApi(site, q),
+            new Promise<SearchResult[]>((_, reject) =>
+              setTimeout(() => reject(new Error('timeout')), 8000),
+            ),
+          ]).catch(() => [] as SearchResult[]),
+        );
+        const settled = await Promise.allSettled(searchPromises);
+        let results = settled
+          .filter((r) => r.status === 'fulfilled')
+          .flatMap((r) => (r as PromiseFulfilledResult<SearchResult[]>).value);
+
+        // 精确标题匹配 + 年份容差 + 类型过滤
+        const normQ = normalizeTitle(q);
+        results = results.filter((r) => {
+          if (!r || !r.title) return false;
+          if (normalizeTitle(r.title) !== normQ) return false;
+          if (year && !yearMatches(r.year || '', year)) return false;
+          if (type === 'movie' && (r.episodes?.length || 0) > 1) return false;
+          if (type === 'tv' && (r.episodes?.length || 0) <= 1) return false;
+          if (shouldFilterAdult) {
+            if (yellowWords.some((w) => (r.type_name || '').includes(w))) return false;
+          }
+          return true;
+        });
+
+        results = rankSearchResults(results, q);
+
+        // 去重：同一 source+id 保留一条
+        const seen = new Set<string>();
+        const out: LineItem[] = [];
+        for (const r of results) {
+          const lineKey = `${r.source}+${r.id}`;
+          if (seen.has(lineKey)) continue;
+          seen.add(lineKey);
+          out.push({
+            source: r.source,
+            id: r.id,
+            source_name: r.source_name,
+            content_key: generateContentKey(r),
+            title: r.title,
+            year: r.year,
+            episodes_count: Array.isArray(r.episodes) ? r.episodes.length : 0,
+            type_name: r.type_name,
+            douban_id: r.douban_id,
+            tmdb_id: r.tmdb_id,
+          });
+        }
+        return out;
+      },
     );
-    const settled = await Promise.allSettled(searchPromises);
-    let results = settled
-      .filter((r) => r.status === 'fulfilled')
-      .flatMap((r) => (r as PromiseFulfilledResult<SearchResult[]>).value);
 
-    // 精确标题匹配 + 年份容差 + 类型过滤
-    const normQ = normalizeTitle(q);
-    results = results.filter((r) => {
-      if (!r || !r.title) return false;
-      if (normalizeTitle(r.title) !== normQ) return false;
-      if (year && !yearMatches(r.year || '', year)) return false;
-      if (type === 'movie' && (r.episodes?.length || 0) > 1) return false;
-      if (type === 'tv' && (r.episodes?.length || 0) <= 1) return false;
-      if (shouldFilterAdult) {
-        if (yellowWords.some((w) => (r.type_name || '').includes(w))) return false;
-      }
-      return true;
-    });
-
-    results = rankSearchResults(results, q);
-    const rewritten = await rewriteEpisodesForAdFilterMany(results, request);
-
-    // 去重：同一 source+id 保留一条
-    const seen = new Set<string>();
-    const lines: LineItem[] = [];
-    for (const r of rewritten) {
-      const lineKey = `${r.source}+${r.id}`;
-      if (seen.has(lineKey)) continue;
-      seen.add(lineKey);
-      lines.push({
-        source: r.source,
-        id: r.id,
-        source_name: r.source_name,
-        content_key: generateContentKey(r),
-        title: r.title,
-        year: r.year,
-        episodes_count: Array.isArray(r.episodes) ? r.episodes.length : 0,
-        type_name: r.type_name,
-        douban_id: r.douban_id,
-        tmdb_id: r.tmdb_id,
-      });
-    }
-
+    // 缓存命中后，按当前请求的 host / adfilter 参数重写代理地址。
+    // 这里只需要给带 episodes 的原始结果做重写，但 lines 结构本身不含 episodes，
+    // 因此代理重写已在 detail 环节完成，这里保持 lines 元数据原样即可。
     const cacheTime = await getCacheTime();
     return NextResponse.json(
       {
@@ -143,7 +164,15 @@ export async function GET(request: NextRequest) {
         lines,
         count: lines.length,
       },
-      { status: 200, headers: { ...corsHeaders(), 'Cache-Control': `public, max-age=${Math.min(cacheTime, 300)}` } },
+      {
+        status: 200,
+        headers: {
+          ...corsHeaders(),
+          'Cache-Control': `public, max-age=${Math.min(cacheTime, 300)}`,
+          'X-GYTV-Cache': meta.hit,
+          'X-GYTV-Cache-Age': meta.ageSeconds.toString(),
+        },
+      },
     );
   } catch (error) {
     console.error('lines aggregation failed', error);

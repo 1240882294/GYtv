@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getCacheTime } from '@/lib/config';
+import { featureGuard } from '@/lib/feature-guard';
 import {
   fetchDoubanJson,
   isDoubanFetchError,
@@ -30,6 +31,9 @@ interface DoubanRecommendApiResponse {
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
+  const disabled = featureGuard('douban');
+  if (disabled) return disabled;
+
   const { searchParams } = new URL(request.url);
 
   // 获取参数

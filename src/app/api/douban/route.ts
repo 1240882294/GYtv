@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { cachedJson } from '@/lib/api-cache';
 import { getCacheTime } from '@/lib/config';
+import { featureGuard } from '@/lib/feature-guard';
 import {
   fetchDoubanJson,
   fetchDoubanText,
@@ -22,6 +23,9 @@ interface DoubanApiResponse {
 export const runtime = 'nodejs';
 
 export async function GET(request: Request) {
+  const disabled = featureGuard('douban');
+  if (disabled) return disabled;
+
   const { searchParams } = new URL(request.url);
 
   // 获取参数

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { cachedJson } from '@/lib/api-cache';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
+import { featureGuard } from '@/lib/feature-guard';
 import { getDetailFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilter } from '@/lib/episode-rewriter';
 import { SearchResult } from '@/lib/types';
@@ -10,6 +11,9 @@ import { SearchResult } from '@/lib/types';
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
+  const disabled = featureGuard('detail');
+  if (disabled) return disabled;
+
   const authResult = verifyApiAuth(request);
   if (!authResult.isValid) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

@@ -11,6 +11,17 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+
+  // 记录服务启动到系统日志（管理后台总览可查看）
+  void (async () => {
+    try {
+      const { logLine } = await import('./lib/ops-config');
+      logLine('INFO', 'server', `服务启动 node=${process.version} platform=${process.platform}`);
+    } catch {
+      // ignore
+    }
+  })();
+
   if (process.env.GYTV_RELEASE_PREWARM === 'false') return;
 
   const delay = Number(process.env.GYTV_RELEASE_PREWARM_DELAY_MS || 10_000);

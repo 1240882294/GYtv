@@ -127,12 +127,11 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     return isPublicAdminAllowed();
   }
 
+  // Web 端已瘦身为纯管理后台：观看类页面（首页/播放/搜索/豆瓣/线路浏览）
+  // 已从路由中移除，这里不再保留其公开白名单。视频数据接口 /api/* 不受影响，
+  // 仍正常为手机/TV/鸿蒙三端 App 提供播放数据。
   const publicPages = [
-    '/',
-    '/search',
-    '/douban',
-    '/play',
-    '/source-browser',
+    '/', // 仅用于根路径重定向到 /admin
   ];
 
   if (

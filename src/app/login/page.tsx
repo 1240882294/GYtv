@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 
@@ -168,7 +167,6 @@ function LoginPageClient() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [shouldAskUsername, setShouldAskUsername] = useState(false);
-  const [registrationEnabled, setRegistrationEnabled] = useState(false);
   const [authMode, setAuthMode] = useState<'password' | 'public'>('password');
   // 默认使用图片直链
   const [loginBackground, setLoginBackground] = useState<string>(
@@ -187,13 +185,10 @@ function LoginPageClient() {
         const nextAuthMode = data.AuthMode === 'public' ? 'public' : 'password';
         setAuthMode(nextAuthMode);
         if (nextAuthMode === 'public') {
-          router.replace('/');
+          router.replace('/admin');
           return;
         }
         setShouldAskUsername(!!storageType && storageType !== 'localstorage');
-        setRegistrationEnabled(
-          data.EnableRegistration && storageType !== 'localstorage',
-        );
         // 设置登录背景图（如果服务器返回空，则使用默认值）
         setLoginBackground(
           data.LoginBackground || 'https://pan.yyds.nyc.mn/background.png',
@@ -202,7 +197,6 @@ function LoginPageClient() {
       .catch(() => {
         // 失败时使用默认值
         setShouldAskUsername(false);
-        setRegistrationEnabled(false);
       });
   }, [router]);
 
@@ -224,8 +218,10 @@ function LoginPageClient() {
       });
 
       if (res.ok) {
-        const redirect = searchParams.get('redirect') || '/';
-        router.replace(redirect);
+        const redirect = searchParams.get('redirect') || '/admin';
+        // Web 端观看页已移除，若 redirect 指向已归档页面则回退到管理后台
+        const archived = ['/play', '/search', '/douban', '/source-browser', '/register'];
+        router.replace(archived.some((p) => redirect.startsWith(p)) ? '/admin' : redirect);
       } else if (res.status === 401) {
         setError('密码错误');
       } else {
@@ -294,7 +290,7 @@ function LoginPageClient() {
             </p>
             <button
               type='button'
-              onClick={() => router.replace('/')}
+              onClick={() => router.replace('/admin')}
               className='inline-flex w-full justify-center rounded-lg bg-green-600 py-3 text-base font-semibold text-white shadow-lg transition-all duration-300 hover:brightness-110 disabled:opacity-50'
             >
               进入首页
@@ -349,17 +345,8 @@ function LoginPageClient() {
               {loading ? '登录中...' : '登录'}
             </button>
 
-            {/* 注册链接 */}
-            {registrationEnabled && (
-              <div className='text-center'>
-                <Link
-                  href='/register'
-                  className='text-sm text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300 transition-colors'
-                >
-                  没有账号？立即注册
-                </Link>
-              </div>
-            )}
+            {/* Web 端已瘦身为纯管理后台：用户由管理员在后台「用户管理」中创建，
+                这里不再提供自助注册入口。 */}
           </form>
         )}
       </div>
