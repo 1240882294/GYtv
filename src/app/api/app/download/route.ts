@@ -67,9 +67,10 @@ async function resolveWithSync(platform: string | null): Promise<Resolved> {
     if (fresh && fresh.record.versionCode >= remote.versionCode) {
       return { status: 'ready', ...fresh };
     }
-    // 同步失败但本地还有旧包：退回旧包总比 404 好（版本号仍由 update 决定）
-    if (local) return { status: 'ready', ...local };
-    return { status: 'missing' };
+    // 同步失败时绝不能回退旧包：update 已经告诉客户端「有新版 vc2005 / 8228676 字节」，
+    // 这里若把旧包（vc7 / 9.6MB）发下去，客户端会因大小不符判定「安装包不完整」，
+    // 或续传拼出坏包、装完还是旧版。宁可让客户端等/重试，也不发错的包。
+    return { status: 'pending' };
   }
 
   if (local) return { status: 'ready', ...local };
@@ -85,7 +86,7 @@ async function resolveWithSync(platform: string | null): Promise<Resolved> {
 const PREPARING_BODY = {
   success: false,
   error: '安装包正在从发布源同步，请稍后重试',
-  retryAfter: 15,
+  retryAfter: 8,
 };
 
 function preparingResponse() {
@@ -93,7 +94,7 @@ function preparingResponse() {
     status: 503,
     headers: {
       'Cache-Control': 'no-store',
-      'Retry-After': '15',
+      'Retry-After': '8',
     },
   });
 }
@@ -234,7 +235,7 @@ export async function HEAD(request: NextRequest) {
   if (resolved.status === 'pending') {
     return new NextResponse(null, {
       status: 503,
-      headers: { 'Cache-Control': 'no-store', 'Retry-After': '15' },
+      headers: { 'Cache-Control': 'no-store', 'Retry-After': '8' },
     });
   }
 

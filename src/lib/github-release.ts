@@ -385,7 +385,7 @@ export type EnsureResult = 'ready' | 'missing' | 'pending';
 export async function ensureRemoteReady(
   platform: ReleasePlatform,
   remote: RemotePackage,
-  waitMs = Number(process.env.GYTV_RELEASE_WAIT_MS || 20_000),
+  waitMs = Number(process.env.GYTV_RELEASE_WAIT_MS || 40_000),
 ): Promise<EnsureResult> {
   const task = syncRemotePackage(remote).then((record) =>
     record ? ('ready' as const) : ('missing' as const),
@@ -406,7 +406,7 @@ export async function ensureRemoteReady(
  */
 export async function ensureLocalPackage(
   platform: ReleasePlatform,
-  waitMs = Number(process.env.GYTV_RELEASE_WAIT_MS || 20_000),
+  waitMs = Number(process.env.GYTV_RELEASE_WAIT_MS || 40_000),
 ): Promise<EnsureResult> {
   if (await hasLocalPackage(platform)) return 'ready';
 
