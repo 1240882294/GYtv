@@ -65,6 +65,8 @@ export interface FeedItem {
 interface FeedChannelEntry {
   fetchedAt: string;
   items: FeedItem[];
+  /** 是否已经按 3 页尝试过；旧缓存没有该字段，需要补拉一次 */
+  complete?: boolean;
 }
 
 export interface FeedFile {
@@ -306,6 +308,7 @@ export async function refreshChannels(
         file.channels[channel] = {
           fetchedAt: new Date().toISOString(),
           items,
+          complete: true,
         };
       }
       results.push({
@@ -385,7 +388,12 @@ export async function getChannelData(
 
   // 旧缓存可能只有一页（20 条），此时即使没过期也回源补齐到 60 条，
   // 否则客户端滚到底就再也翻不出下一页。
-  const incomplete = (entry?.items.length ?? 0) < FEED_MIN_ITEMS;
+  // complete 未标记时，只有条数不足才补拉；补拉一次后即便上游本来就不足 60 条
+  // 也会标记 complete，避免每次请求都回源。
+  const incomplete =
+    entry?.complete === undefined
+      ? (entry?.items.length ?? 0) < FEED_MIN_ITEMS
+      : !entry.complete;
   if (entry && entry.items.length > 0 && !expired && !incomplete) {
     return {
       channel,
@@ -404,7 +412,7 @@ export async function getChannelData(
     const items = await fetchChannelItems(channel, request);
     if (items.length > 0) {
       const fetchedAt = new Date().toISOString();
-      file.channels[channel] = { fetchedAt, items };
+      file.channels[channel] = { fetchedAt, items, complete: true };
       file.updatedAt = fetchedAt;
       await writeFeedFile(file);
       return {
