@@ -211,6 +211,8 @@ async function fetchRexxarChannel(
     categories?: Record<string, string>;
     tags?: string;
     request?: Request;
+    /** rexxar 结果不足 100 条时，用「选电影/选剧集」按这个 tag 补量 */
+    fallbackTag?: string;
   },
 ): Promise<FetchOutcome> {
   const proxyConfig = await resolveServerDoubanProxyConfig(options.request);
@@ -258,12 +260,70 @@ async function fetchRexxarChannel(
     collected.push(...normalizeRexxar(raw));
   });
 
+  const max = FEED_PAGE_SIZE * FEED_FETCH_PAGES;
+  let items = dedupeById(collected).slice(0, max);
+
+  // rexxar 的 movie/recommend?sort=U 只给正在热映的十来部，客户端翻两下就到底。
+  // 不足 100 条时用「选电影/选剧集」接口按同一 tag 补量，保证首页能翻页。
+  if (items.length < max && options.fallbackTag) {
+    const extra = await fetchSearchSubjects(
+      kind,
+      options.fallbackTag,
+      options.request,
+      max - items.length,
+    );
+    if (extra.length > 0) {
+      items = dedupeById([...items, ...extra]).slice(0, max);
+      // 补到数据了，就不能再对客户端说「没有更多」
+      if (items.length > FEED_PAGE_SIZE) eof = false;
+    }
+  }
+
   return {
-    items: dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES),
+    items,
     complete: !failed,
     eof,
     pages: pagesDone,
   };
+}
+
+/**
+ * 用豆瓣「选电影 / 选剧集」接口补量（movie.douban.com/j/search_subjects）。
+ * 按 tag 分页很稳定，一页 20 条可以一直翻；用于补齐 rexxar 推荐位不足的频道。
+ */
+async function fetchSearchSubjects(
+  type: 'movie' | 'tv',
+  tag: string,
+  request: Request | undefined,
+  want: number,
+): Promise<FeedItem[]> {
+  const proxyConfig = await resolveServerDoubanProxyConfig(request);
+  const out: FeedItem[] = [];
+  for (let page = 0; page < FEED_FETCH_PAGES && out.length < want; page += 1) {
+    const url =
+      `https://movie.douban.com/j/search_subjects?type=${type}` +
+      `&tag=${encodeURIComponent(tag)}&sort=recommend` +
+      `&page_limit=${FEED_PAGE_SIZE}&page_start=${page * FEED_PAGE_SIZE}`;
+    const data = await fetchPage<{
+      subjects?: Array<{ id: string; title: string; rate?: string; cover?: string }>;
+    }>(url, proxyConfig, `${tag} 补充第 ${page + 1} 页`);
+    if (!data) break;
+    const list = data.subjects || [];
+    out.push(
+      ...list
+        .map((subject) => ({
+          id: String(subject.id || ''),
+          title: subject.title || '',
+          poster: subject.cover || '',
+          rate: subject.rate || '',
+          year: '',
+          kind: type === 'movie' ? ('movie' as const) : ('tv' as const),
+        }))
+        .filter((item) => item.id && item.title),
+    );
+    if (list.length < FEED_PAGE_SIZE) break;
+  }
+  return out;
 }
 
 async function fetchTop250(request?: Request): Promise<FetchOutcome> {
@@ -329,15 +389,16 @@ export async function fetchChannelOutcome(
 ): Promise<FetchOutcome> {
   switch (channel) {
     case 'hot_tv':
-      return fetchRexxarChannel('tv', { sort: 'U', request });
+      return fetchRexxarChannel('tv', { sort: 'U', request, fallbackTag: '热门' });
     case 'hot_movie':
-      return fetchRexxarChannel('movie', { sort: 'U', request });
+      return fetchRexxarChannel('movie', { sort: 'U', request, fallbackTag: '热门' });
     case 'variety':
       return fetchRexxarChannel('tv', {
         sort: 'U',
         categories: { 类型: '综艺' },
         tags: '综艺',
         request,
+        fallbackTag: '综艺',
       });
     case 'anime':
       return fetchRexxarChannel('tv', {
@@ -345,6 +406,7 @@ export async function fetchChannelOutcome(
         categories: { 类型: '动画' },
         tags: '动画',
         request,
+        fallbackTag: '动画',
       });
     case 'top250':
       return fetchTop250(request);
