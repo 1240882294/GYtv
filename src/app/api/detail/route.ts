@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
+import { cachedJson } from '@/lib/api-cache';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { getDetailFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilter } from '@/lib/episode-rewriter';
@@ -47,17 +48,25 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const result = await getDetailFromApi(apiSite, id);
+    // 详情页数据 30 分钟内直接复用，过期后 12 小时内返回旧数据并后台刷新。
+    // 资源站响应普遍 1~3 秒，缓存后二次进入详情页基本是瞬开。
     const cacheTime = await getCacheTime();
+    const { data: result, meta } = await cachedJson(
+      `detail:${sourceCode}:${id}`,
+      { ttl: 1800, stale: 12 * 3600 },
+      () => getDetailFromApi(apiSite, id),
+    );
 
     const finalResult = await rewriteEpisodesForAdFilter(result, request);
 
     return NextResponse.json(finalResult, {
       headers: {
-        'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+        'Cache-Control': `public, max-age=${Math.min(cacheTime, 600)}, s-maxage=${cacheTime}`,
         'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Netlify-Vary': 'query',
+        'X-GYTV-Cache': meta.hit,
+        'X-GYTV-Cache-Age': meta.ageSeconds.toString(),
       },
     });
   } catch (error) {

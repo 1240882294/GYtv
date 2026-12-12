@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 
+import { cachedJson } from '@/lib/api-cache';
 import { getCacheTime } from '@/lib/config';
 import {
   fetchDoubanJson,
@@ -72,37 +73,49 @@ export async function GET(request: Request) {
   const target = `https://movie.douban.com/j/search_subjects?${targetParams.toString()}`;
 
   try {
-    const proxyConfig = await resolveServerDoubanProxyConfig(request);
-    const doubanResult = await fetchDoubanJson<DoubanApiResponse>(
-      target,
-      proxyConfig,
+    // 豆瓣列表 30 分钟新鲜、6 小时内可返回旧数据并后台刷新。
+    // 首页每次进入都重新打豆瓣，是「一直转圈」的主要原因。
+    const cacheKey = `douban:list:${type}:${tag}:${pageSize}:${pageStart}`;
+    const { data, meta } = await cachedJson(
+      cacheKey,
+      { ttl: 1800, stale: 6 * 3600 },
+      async () => {
+        const proxyConfig = await resolveServerDoubanProxyConfig(request);
+        const doubanResult = await fetchDoubanJson<DoubanApiResponse>(
+          target,
+          proxyConfig,
+        );
+        return {
+          list: doubanResult.data.subjects.map((item) => ({
+            id: item.id,
+            title: item.title,
+            poster: item.cover,
+            rate: item.rate,
+            year: '',
+          })),
+          provider: doubanResult.provider,
+          durationMs: doubanResult.durationMs,
+        };
+      },
     );
-    const doubanData = doubanResult.data;
-
-    // 转换数据格式
-    const list: DoubanItem[] = doubanData.subjects.map((item) => ({
-      id: item.id,
-      title: item.title,
-      poster: item.cover,
-      rate: item.rate,
-      year: '',
-    }));
 
     const response: DoubanResult = {
       code: 200,
       message: '获取成功',
-      list: list,
+      list: data.list as DoubanItem[],
     };
 
     const cacheTime = await getCacheTime();
     return NextResponse.json(response, {
       headers: {
-        'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+        'Cache-Control': `public, max-age=${Math.min(cacheTime, 600)}, s-maxage=${cacheTime}`,
         'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Netlify-Vary': 'query',
-        'X-GYTV-Douban-Provider': doubanResult.provider,
-        'X-GYTV-Douban-Duration': doubanResult.durationMs.toString(),
+        'X-GYTV-Cache': meta.hit,
+        'X-GYTV-Cache-Age': meta.ageSeconds.toString(),
+        'X-GYTV-Douban-Provider': data.provider,
+        'X-GYTV-Douban-Duration': data.durationMs.toString(),
       },
     });
   } catch (error) {
@@ -123,49 +136,64 @@ async function handleTop250(pageStart: number, request: Request) {
   const target = `https://movie.douban.com/top250?start=${pageStart}&filter=`;
 
   try {
-    const proxyConfig = await resolveServerDoubanProxyConfig(request);
-    const doubanResult = await fetchDoubanText(target, proxyConfig);
-    const html = doubanResult.data;
+    const cacheKey = `douban:top250:${pageStart}`;
+    const { data, meta } = await cachedJson(
+      cacheKey,
+      { ttl: 6 * 3600, stale: 24 * 3600 },
+      async () => {
+        const proxyConfig = await resolveServerDoubanProxyConfig(request);
+        const doubanResult = await fetchDoubanText(target, proxyConfig);
+        const html = doubanResult.data;
 
-    // 通过正则同时捕获影片 id、标题、封面以及评分
-    const moviePattern =
-      /<div class="item">[\s\S]*?<a[^>]+href="https?:\/\/movie\.douban\.com\/subject\/(\d+)\/"[\s\S]*?<img[^>]+alt="([^"]+)"[^>]*src="([^"]+)"[\s\S]*?<span class="rating_num"[^>]*>([^<]*)<\/span>[\s\S]*?<\/div>/g;
-    const movies: DoubanItem[] = [];
-    let match;
+        // 通过正则同时捕获影片 id、标题、封面以及评分
+        const moviePattern =
+          /<div class="item">[\s\S]*?<a[^>]+href="https?:\/\/movie\.douban\.com\/subject\/(\d+)\/"[\s\S]*?<img[^>]+alt="([^"]+)"[^>]*src="([^"]+)"[\s\S]*?<span class="rating_num"[^>]*>([^<]*)<\/span>[\s\S]*?<\/div>/g;
+        const movies: DoubanItem[] = [];
+        let match;
 
-    while ((match = moviePattern.exec(html)) !== null) {
-      const id = match[1];
-      const title = match[2];
-      const cover = match[3];
-      const rate = match[4] || '';
+        while ((match = moviePattern.exec(html)) !== null) {
+          const id = match[1];
+          const title = match[2];
+          const cover = match[3];
+          const rate = match[4] || '';
 
-      // 处理图片 URL，确保使用 HTTPS
-      const processedCover = cover.replace(/^http:/, 'https:');
+          // 处理图片 URL，确保使用 HTTPS
+          const processedCover = cover.replace(/^http:/, 'https:');
 
-      movies.push({
-        id: id,
-        title: title,
-        poster: processedCover,
-        rate: rate,
-        year: '',
-      });
-    }
+          movies.push({
+            id: id,
+            title: title,
+            poster: processedCover,
+            rate: rate,
+            year: '',
+          });
+        }
+
+        return {
+          list: movies,
+          provider: doubanResult.provider,
+          durationMs: doubanResult.durationMs,
+        };
+      },
+    );
 
     const apiResponse: DoubanResult = {
       code: 200,
       message: '获取成功',
-      list: movies,
+      list: data.list,
     };
 
     const cacheTime = await getCacheTime();
     return NextResponse.json(apiResponse, {
       headers: {
-        'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+        'Cache-Control': `public, max-age=${Math.min(cacheTime, 600)}, s-maxage=${cacheTime}`,
         'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Netlify-Vary': 'query',
-        'X-GYTV-Douban-Provider': doubanResult.provider,
-        'X-GYTV-Douban-Duration': doubanResult.durationMs.toString(),
+        'X-GYTV-Cache': meta.hit,
+        'X-GYTV-Cache-Age': meta.ageSeconds.toString(),
+        'X-GYTV-Douban-Provider': data.provider,
+        'X-GYTV-Douban-Duration': data.durationMs.toString(),
       },
     });
   } catch (error) {

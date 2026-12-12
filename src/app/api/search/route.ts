@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
+import { cachedJson } from '@/lib/api-cache';
 import { toSimplified } from '@/lib/chinese';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
@@ -39,7 +40,7 @@ export async function GET(request: NextRequest) {
       { results: [] },
       {
         headers: {
-          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+          'Cache-Control': `public, max-age=${Math.min(cacheTime, 600)}, s-maxage=${cacheTime}`,
           'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
           'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
           'Netlify-Vary': 'query',
@@ -86,68 +87,91 @@ export async function GET(request: NextRequest) {
     searchQueries.push(query);
   }
 
-  // 添加超时控制和错误处理，避免慢接口拖累整体响应
-  // 对每个站点，尝试搜索所有关键词
-  const searchPromises = apiSites.flatMap((site) =>
-    searchQueries.map((q) =>
-      Promise.race([
-        searchFromApi(site, q),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000),
-        ),
-      ]).catch((err) => {
-        console.warn(`搜索失败 ${site.name} (query: ${q}):`, err.message);
-        return []; // 返回空数组而不是抛出错误
-      }),
-    ),
-  );
+  // 一次搜索要并发打十几个资源站、单站 20 秒超时，同样的关键词重复搜很常见。
+  // 缓存 15 分钟，2 小时内过期也先返回旧结果、后台刷新，避免每次都等半分钟。
+  const cacheKey = [
+    'search',
+    username || '__local__',
+    normalizedQuery,
+    JSON.stringify(resolutionFilter ?? {}),
+    shouldFilterAdult ? 'filter' : 'all',
+  ].join('|');
 
   try {
-    const results = await Promise.allSettled(searchPromises);
-    const successResults = results
-      .filter((result) => result.status === 'fulfilled')
-      .map((result) => (result as PromiseFulfilledResult<any>).value);
-    let flattenedResults = successResults.flat();
+    const { data, meta } = await cachedJson(
+      cacheKey,
+      { ttl: 900, stale: 2 * 3600 },
+      async () => {
+        // 添加超时控制和错误处理，避免慢接口拖累整体响应
+        // 对每个站点，尝试搜索所有关键词
+        const searchPromises = apiSites.flatMap((site) =>
+          searchQueries.map((q) =>
+            Promise.race([
+              searchFromApi(site, q),
+              new Promise((_, reject) =>
+                setTimeout(
+                  () => reject(new Error(`${site.name} timeout`)),
+                  20000,
+                ),
+              ),
+            ]).catch((err) => {
+              console.warn(`搜索失败 ${site.name} (query: ${q}):`, err.message);
+              return []; // 返回空数组而不是抛出错误
+            }),
+          ),
+        );
 
-    // 去重：根据 source 和 id 去重
-    const uniqueResultsMap = new Map<string, any>();
-    flattenedResults.forEach((item) => {
-      const key = `${item.source}|${item.id}`;
-      if (!uniqueResultsMap.has(key)) {
-        uniqueResultsMap.set(key, item);
-      }
-    });
-    flattenedResults = Array.from(uniqueResultsMap.values());
+        const results = await Promise.allSettled(searchPromises);
+        const successResults = results
+          .filter((result) => result.status === 'fulfilled')
+          .map((result) => (result as PromiseFulfilledResult<any>).value);
+        let flattenedResults = successResults.flat();
 
-    // 🔒 成人内容过滤逻辑
-    // shouldFilterAdult=true 表示启用过滤(过滤成人内容)
-    // shouldFilterAdult=false 表示禁用过滤(显示所有内容)
-    if (shouldFilterAdult) {
-      flattenedResults = flattenedResults.filter((result) => {
-        const typeName = result.type_name || '';
-        const sourceKey = result.source_key || '';
+        // 去重：根据 source 和 id 去重
+        const uniqueResultsMap = new Map<string, any>();
+        flattenedResults.forEach((item) => {
+          const key = `${item.source}|${item.id}`;
+          if (!uniqueResultsMap.has(key)) {
+            uniqueResultsMap.set(key, item);
+          }
+        });
+        flattenedResults = Array.from(uniqueResultsMap.values());
 
-        // 检查视频源是否标记为成人资源
-        const source = apiSites.find((s) => s.key === sourceKey);
-        if (source && source.is_adult) {
-          return false; // 过滤掉标记为成人资源的源
+        // 🔒 成人内容过滤逻辑
+        // shouldFilterAdult=true 表示启用过滤(过滤成人内容)
+        // shouldFilterAdult=false 表示禁用过滤(显示所有内容)
+        if (shouldFilterAdult) {
+          flattenedResults = flattenedResults.filter((result) => {
+            const typeName = result.type_name || '';
+            const sourceKey = result.source_key || '';
+
+            // 检查视频源是否标记为成人资源
+            const source = apiSites.find((s) => s.key === sourceKey);
+            if (source && source.is_adult) {
+              return false; // 过滤掉标记为成人资源的源
+            }
+
+            // 检查分类名称是否包含敏感关键词
+            return !yellowWords.some((word: string) => typeName.includes(word));
+          });
         }
 
-        // 检查分类名称是否包含敏感关键词
-        return !yellowWords.some((word: string) => typeName.includes(word));
-      });
-    }
+        // 🎯 智能排序：按相关性对搜索结果排序（使用规范化关键词）
+        flattenedResults = rankSearchResults(
+          flattenedResults,
+          normalizedQuery || query,
+        );
 
-    // 🎯 智能排序：按相关性对搜索结果排序（使用规范化关键词）
-    flattenedResults = rankSearchResults(
-      flattenedResults,
-      normalizedQuery || query,
+        flattenedResults = filterSearchResultsByResolution(
+          flattenedResults,
+          resolutionFilter,
+        );
+
+        return { results: flattenedResults };
+      },
     );
 
-    flattenedResults = filterSearchResultsByResolution(
-      flattenedResults,
-      resolutionFilter,
-    );
+    const flattenedResults = data.results;
 
     const cacheTime = await getCacheTime();
 
@@ -165,7 +189,7 @@ export async function GET(request: NextRequest) {
       { results: rewrittenResults, normalizedQuery },
       {
         headers: {
-          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+          'Cache-Control': `public, max-age=${Math.min(cacheTime, 600)}, s-maxage=${cacheTime}`,
           'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
           'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
           'Netlify-Vary': 'query',
@@ -174,6 +198,8 @@ export async function GET(request: NextRequest) {
             ? formatResolutionLabel(resolutionFilter.minLevel)
             : 'off',
           'X-Resolution-Strict': resolutionFilter.strict ? 'true' : 'false',
+          'X-GYTV-Cache': meta.hit,
+          'X-GYTV-Cache-Age': meta.ageSeconds.toString(),
         },
       },
     );
