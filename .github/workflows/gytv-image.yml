@@ -19,7 +19,6 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/gytv
-  VERSION: v1.1.7
 
 jobs:
   # 两个架构各自在原生 runner 上构建，避免 QEMU 模拟导致构建时间翻几倍
@@ -75,6 +74,16 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      # 镜像 tag 跟随 package.json 的 version，避免版本写死导致 latest 与版本不符
+      - name: Read version from package.json
+        id: ver
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "镜像 tag: v$V"
+
       - uses: actions/download-artifact@v4
         with:
           path: /tmp/digests
@@ -94,13 +103,13 @@ jobs:
         working-directory: /tmp/digests
         run: |
           docker buildx imagetools create \
-            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:${{ steps.ver.outputs.tag }}" \
             -t "${IMAGE}:latest" \
             -t "${IMAGE}:sha-${GITHUB_SHA::7}" \
             $(printf "${IMAGE}@sha256:%s " *)
 
       - name: Inspect
-        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+        run: docker buildx imagetools inspect "${IMAGE}:${{ steps.ver.outputs.tag }}"
 
   # 可选：把镜像同步到国内仓库（阿里云 ACR / 腾讯云 TCR 均可，填对应地址即可）。
   # 国内 NAS 从 ACR 拉取通常 10+ MB/s，比直连 GHCR 稳定。
@@ -116,6 +125,17 @@ jobs:
       - name: Skip（未配置国内仓库）
         if: env.CN_REGISTRY == '' || env.CN_NAMESPACE == ''
         run: echo "未配置 ALIYUN_REGISTRY / ALIYUN_NAMESPACE，跳过国内仓库同步"
+
+      - uses: actions/checkout@v4
+        if: env.CN_REGISTRY != '' && env.CN_NAMESPACE != ''
+
+      - name: Read version from package.json
+        if: env.CN_REGISTRY != '' && env.CN_NAMESPACE != ''
+        id: ver
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "镜像 tag: v$V"
 
       - uses: docker/setup-buildx-action@v3
         if: env.CN_REGISTRY != '' && env.CN_NAMESPACE != ''
@@ -139,9 +159,9 @@ jobs:
         run: |
           TARGET="${CN_REGISTRY}/${CN_NAMESPACE}/gytv"
           docker buildx imagetools create \
-            -t "${TARGET}:${VERSION}" \
+            -t "${TARGET}:${{ steps.ver.outputs.tag }}" \
             -t "${TARGET}:latest" \
-            "${IMAGE}:${VERSION}"
+            "${IMAGE}:latest"
           docker buildx imagetools inspect "${TARGET}:latest"
 
       # redis 基础镜像变化极少，目标仓库已存在就不再重复复制，省流量
