@@ -3,6 +3,11 @@
 import { NextResponse } from 'next/server';
 
 import { getConfig } from '@/lib/config';
+import {
+  readSegmentCache,
+  writeSegmentCache,
+  type CacheableResponse,
+} from '@/lib/proxy-segment-cache';
 
 export const runtime = 'nodejs';
 
@@ -15,7 +20,7 @@ function withCorsHeaders(headers: Headers) {
   );
   headers.set(
     'Access-Control-Expose-Headers',
-    'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+    'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-GYTV-Cache',
   );
 }
 
@@ -69,6 +74,32 @@ function inferContentType(decodedUrl: string) {
   return 'video/mp2t';
 }
 
+function buildResponse(
+  cached: CacheableResponse,
+  cacheState: 'HIT' | 'MISS' | 'STALE',
+  ageSeconds: number,
+): Response {
+  const headers = new Headers();
+  withCorsHeaders(headers);
+  // 分片内容稳定，允许浏览器/CDN 长缓存；服务端磁盘层为真正的加速主力。
+  headers.set('Cache-Control', 'public, max-age=86400');
+  for (const [name, value] of Object.entries(cached.headers)) {
+    headers.set(name, value);
+  }
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/octet-stream');
+  }
+  if (!headers.has('Accept-Ranges')) {
+    headers.set('Accept-Ranges', 'bytes');
+  }
+  headers.set('X-GYTV-Cache', cacheState);
+  headers.set('X-GYTV-Cache-Age', String(ageSeconds));
+  return new Response(new Uint8Array(cached.body), {
+    status: cached.status,
+    headers,
+  });
+}
+
 export async function OPTIONS() {
   const headers = new Headers();
   withCorsHeaders(headers);
@@ -90,6 +121,19 @@ export async function GET(request: Request) {
   }
   const ua = liveSource.ua || 'AptvPlayer/1.4.10';
   const decodedUrl = decodeUpstreamUrl(url);
+  const range = request.headers.get('range');
+
+  // ---- 读取长久缓存 ----
+  const cacheParams = {
+    url: decodedUrl,
+    range,
+    ua,
+    referer: source,
+  };
+  const cached = await readSegmentCache(cacheParams);
+  if (cached) {
+    return buildResponse(cached.response, 'HIT', cached.ageSeconds);
+  }
 
   try {
     const targetUrl = new URL(decodedUrl);
@@ -102,7 +146,6 @@ export async function GET(request: Request) {
     );
     requestHeaders.set('Origin', `${targetUrl.protocol}//${targetUrl.host}`);
 
-    const range = request.headers.get('range');
     if (range) {
       requestHeaders.set('Range', range);
     }
@@ -117,24 +160,27 @@ export async function GET(request: Request) {
       return jsonError('Failed to fetch segment', response.status || 502);
     }
 
-    const headers = new Headers();
-    withCorsHeaders(headers);
-    headers.set('Cache-Control', 'no-cache');
-    copyHeader(response.headers, headers, 'content-type', 'Content-Type');
-    copyHeader(response.headers, headers, 'content-length', 'Content-Length');
-    copyHeader(response.headers, headers, 'content-range', 'Content-Range');
-    copyHeader(response.headers, headers, 'accept-ranges', 'Accept-Ranges');
-    if (!headers.has('Content-Type')) {
-      headers.set('Content-Type', inferContentType(decodedUrl));
+    const arrayBuffer = await response.arrayBuffer();
+    const body = Buffer.from(arrayBuffer);
+
+    const headersForCache: Record<string, string> = {};
+    for (const key of ['content-type', 'content-range', 'accept-ranges', 'content-disposition']) {
+      const value = response.headers.get(key);
+      if (value) headersForCache[key] = value;
     }
-    if (!headers.has('Accept-Ranges')) {
-      headers.set('Accept-Ranges', 'bytes');
+    if (!headersForCache['content-type']) {
+      headersForCache['content-type'] = inferContentType(decodedUrl);
     }
 
-    return new Response(response.body, {
+    const cacheable: CacheableResponse = {
       status: response.status,
-      headers,
-    });
+      headers: headersForCache,
+      body,
+    };
+    // 写缓存不阻塞响应
+    void writeSegmentCache(cacheParams, cacheable);
+
+    return buildResponse(cacheable, 'MISS', 0);
   } catch {
     return jsonError('Failed to fetch segment', 500);
   }

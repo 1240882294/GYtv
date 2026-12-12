@@ -4,6 +4,11 @@ import { NextResponse } from 'next/server';
 
 import { verifyM3U8ProxySignature } from '@/lib/m3u8-proxy';
 import {
+  readSegmentCache,
+  writeSegmentCache,
+  type CacheableResponse,
+} from '@/lib/proxy-segment-cache';
+import {
   fetchWithValidatedRedirects,
   normalizeHeaderUrl,
   validateProxyTargetUrl,
@@ -26,7 +31,7 @@ function withCorsHeaders(headers: Headers) {
   );
   headers.set(
     'Access-Control-Expose-Headers',
-    'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+    'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-GYTV-Cache',
   );
 }
 
@@ -91,6 +96,34 @@ function resolveReferer(
   return sanitizedExplicitReferer || fallbackReferer || inboundReferer;
 }
 
+function buildCachedResponse(
+  cached: CacheableResponse,
+  cacheState: 'HIT' | 'MISS',
+  ageSeconds: number,
+  kind: string | null,
+): Response {
+  const headers = new Headers();
+  withCorsHeaders(headers);
+  headers.set('Cache-Control', 'public, max-age=86400');
+  headers.set('Vary', 'Range');
+  for (const [name, value] of Object.entries(cached.headers)) {
+    headers.set(name, value);
+  }
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/octet-stream');
+  }
+  if (!headers.has('Accept-Ranges')) {
+    headers.set('Accept-Ranges', 'bytes');
+  }
+  headers.set('X-GYTV-Cache', cacheState);
+  headers.set('X-GYTV-Cache-Age', String(ageSeconds));
+  void kind;
+  return new Response(new Uint8Array(cached.body), {
+    status: cached.status,
+    headers,
+  });
+}
+
 async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   const { searchParams } = new URL(request.url);
   const url = searchParams.get('url');
@@ -117,9 +150,27 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   }
 
   const refererToSend = resolveReferer(decodedUrl, request, referer);
+  const ua = request.headers.get('user-agent') || DEFAULT_UA;
+  const range = request.headers.get('range');
+
+  // ---- GET 读取长久缓存（HEAD 不缓存） ----
+  if (method === 'GET') {
+    const cacheParams = {
+      url: decodedUrl,
+      range,
+      ua,
+      referer: refererToSend,
+      kind,
+    };
+    const cached = await readSegmentCache(cacheParams);
+    if (cached) {
+      return buildCachedResponse(cached.response, 'HIT', cached.ageSeconds, kind);
+    }
+  }
+
   const requestHeaders: Record<string, string> = {
     Accept: '*/*',
-    'User-Agent': request.headers.get('user-agent') || DEFAULT_UA,
+    'User-Agent': ua,
   };
 
   if (refererToSend) {
@@ -131,7 +182,6 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     }
   }
 
-  const range = request.headers.get('range');
   if (range) {
     requestHeaders.Range = range;
   }
@@ -155,28 +205,51 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     return jsonError('Failed to fetch asset', upstream.status || 502);
   }
 
-  const headers = new Headers();
-  withCorsHeaders(headers);
-  headers.set(
-    'Cache-Control',
-    kind === 'key' ? 'public, max-age=3600' : 'no-cache',
-  );
-  headers.set('Vary', 'Range');
-  copyHeader(upstream.headers, headers, 'content-type', 'Content-Type');
-  copyHeader(upstream.headers, headers, 'content-length', 'Content-Length');
-  copyHeader(upstream.headers, headers, 'content-range', 'Content-Range');
-  copyHeader(upstream.headers, headers, 'accept-ranges', 'Accept-Ranges');
-  if (!headers.has('Content-Type')) {
-    headers.set('Content-Type', inferContentType(decodedUrl, kind));
-  }
-  if (!headers.has('Accept-Ranges')) {
-    headers.set('Accept-Ranges', 'bytes');
+  // HEAD 请求：只透传头，不读取 body、不缓存
+  if (method === 'HEAD') {
+    const headers = new Headers();
+    withCorsHeaders(headers);
+    headers.set(
+      'Cache-Control',
+      kind === 'key' ? 'public, max-age=3600' : 'public, max-age=86400',
+    );
+    headers.set('Vary', 'Range');
+    copyHeader(upstream.headers, headers, 'content-type', 'Content-Type');
+    copyHeader(upstream.headers, headers, 'content-length', 'Content-Length');
+    copyHeader(upstream.headers, headers, 'content-range', 'Content-Range');
+    copyHeader(upstream.headers, headers, 'accept-ranges', 'Accept-Ranges');
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', inferContentType(decodedUrl, kind));
+    }
+    if (!headers.has('Accept-Ranges')) {
+      headers.set('Accept-Ranges', 'bytes');
+    }
+    return new Response(null, { status: upstream.status, headers });
   }
 
-  return new Response(method === 'HEAD' ? null : upstream.body, {
+  // GET：读取 body 并写缓存
+  const arrayBuffer = await upstream.arrayBuffer();
+  const body = Buffer.from(arrayBuffer);
+  const headersForCache: Record<string, string> = {};
+  for (const key of ['content-type', 'content-range', 'accept-ranges', 'content-disposition']) {
+    const value = upstream.headers.get(key);
+    if (value) headersForCache[key] = value;
+  }
+  if (!headersForCache['content-type']) {
+    headersForCache['content-type'] = inferContentType(decodedUrl, kind);
+  }
+
+  const cacheable: CacheableResponse = {
     status: upstream.status,
-    headers,
-  });
+    headers: headersForCache,
+    body,
+  };
+  void writeSegmentCache(
+    { url: decodedUrl, range, ua, referer: refererToSend, kind },
+    cacheable,
+  );
+
+  return buildCachedResponse(cacheable, 'MISS', 0, kind);
 }
 
 export async function OPTIONS() {

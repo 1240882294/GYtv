@@ -27,6 +27,17 @@ interface OverviewData {
   features: Record<string, string>;
   toggles: Record<string, boolean>;
   logs: { entries: LogEntry[]; total: number; sizeBytes: number };
+  cache: {
+    ttlDays: number;
+    staleDays: number;
+    retainDays: number;
+    textCount: number;
+    binaryCount: number;
+    totalMB: number;
+    maxMB: number;
+    usagePercent: number;
+    byNamespace: Record<string, number>;
+  };
 }
 
 const LEVEL_COLOR: Record<string, string> = {
@@ -100,6 +111,21 @@ export default function OverviewPage() {
     }
   };
 
+  const trimCache = async () => {
+    if (!confirm('确定清理缓存？将按 LRU 淘汰超出容量的最旧缓存。')) return;
+    setBusy('cache');
+    try {
+      const res = await fetch('/api/admin/ops?what=cache', { method: 'DELETE' });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || '清理失败');
+      await load();
+    } catch (e: any) {
+      setError(e.message || '清理失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const o = data?.overview;
 
   return (
@@ -161,6 +187,32 @@ export default function OverviewPage() {
               value={`${(data.logs.sizeBytes / 1024).toFixed(1)} KB`}
             />
           </div>
+
+          {/* 长久缓存 */}
+          <section className='mt-6 rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900'>
+            <div className='mb-4 flex flex-wrap items-center justify-between gap-2'>
+              <div>
+                <h2 className='text-lg font-semibold'>长久缓存</h2>
+                <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+                  三级缓存（内存 + Redis + 磁盘）。数据有效期 {data.cache.ttlDays} 天，
+                  超期自动清除，容量超限自动淘汰最旧缓存；过期期间先返回旧数据并后台刷新。
+                </p>
+              </div>
+              <button
+                onClick={trimCache}
+                disabled={busy === 'cache'}
+                className='rounded-lg bg-amber-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50'
+              >
+                {busy === 'cache' ? '清理中…' : '按 LRU 清理'}
+              </button>
+            </div>
+            <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
+              <StatCard label='缓存条目' value={`${data.cache.textCount + data.cache.binaryCount}`} />
+              <StatCard label='接口/分片' value={`${data.cache.textCount} / ${data.cache.binaryCount}`} />
+              <StatCard label='占用' value={`${data.cache.totalMB} / ${data.cache.maxMB} MB`} />
+              <StatCard label='容量占用' value={`${data.cache.usagePercent}%`} />
+            </div>
+          </section>
 
           {/* 接口开关 */}
           <section className='mt-6 rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900'>

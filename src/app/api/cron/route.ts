@@ -12,6 +12,11 @@ import {
   isSubjectStale,
   listCachedSubjects,
 } from '@/lib/media-cache';
+import {
+  cleanExpiredCache,
+  enforceLongCacheLimit,
+  getLongCacheStats,
+} from '@/lib/long-cache';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -51,6 +56,7 @@ async function cronJob(request: NextRequest) {
   await refreshRecordAndFavorites();
   await refreshDoubanCache(request);
   await trimDoubanCache();
+  await trimLongCache();
 }
 
 /**
@@ -70,6 +76,32 @@ async function trimDoubanCache() {
   } catch (error) {
     console.warn(
       '[Cron] 缓存容量检查失败:',
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+/**
+ * 统一长久缓存：定时清除超期(>30天)条目，并按 LRU 淘汰到容量水位线。
+ * 每次 cron 都跑，保证「超期自动清 + 最远缓存自动淘汰」不依赖访问触发。
+ */
+async function trimLongCache() {
+  try {
+    const expired = await cleanExpiredCache();
+    const trimmed = await enforceLongCacheLimit();
+    const stats = await getLongCacheStats();
+    console.log(
+      `[Cron] 长久缓存：清除超期 ${expired.removed} 条 / LRU 淘汰 ${trimmed.removed} 条，` +
+        `现存 ${stats.textCount} 文本 + ${stats.binaryCount} 分片，` +
+        `占用 ${(stats.totalBytes / 1024 / 1024).toFixed(1)} MB / 上限 ${(
+          stats.maxBytes /
+          1024 /
+          1024
+        ).toFixed(0)} MB（${stats.usagePercent}%），新鲜期 ${stats.ttlDays} 天`,
+    );
+  } catch (error) {
+    console.warn(
+      '[Cron] 长久缓存清理失败:',
       error instanceof Error ? error.message : error,
     );
   }
