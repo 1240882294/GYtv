@@ -31,6 +31,53 @@ export const PLATFORM_LABELS: Record<ReleasePlatform, string> = {
   'harmony-phone': '鸿蒙手机端',
 };
 
+/**
+ * 三端完全独立的版本规则：prefix + 码段双重隔离。
+ *
+ * - 版本名前缀：手机 P / TV T / 鸿蒙 H，即使数字相同也能一眼区分
+ * - versionCode 码段：2xxx / 3xxx / 4xxx 互不重叠，物理上不可能撞号
+ * - GitHub tag：phone-v* / tv-v* / harmony-v*，每端一个独立 Release
+ *
+ * 这是「从根源上杜绝版本号一样」的强制约定：管理后台上传时按码段校验，
+ * 传错平台或写成别端的码段会被直接拦下。
+ */
+export const PLATFORM_VERSION_RULES: Record<
+  ReleasePlatform,
+  {
+    prefix: string;
+    codeRange: [number, number];
+    tagPrefix: string;
+    ext: '.apk' | '.hap';
+  }
+> = {
+  'android-phone': {
+    prefix: 'P',
+    codeRange: [2000, 2999],
+    tagPrefix: 'phone',
+    ext: '.apk',
+  },
+  'android-tv': {
+    prefix: 'T',
+    codeRange: [3000, 3999],
+    tagPrefix: 'tv',
+    ext: '.apk',
+  },
+  'harmony-phone': {
+    prefix: 'H',
+    codeRange: [4000, 4999],
+    tagPrefix: 'harmony',
+    ext: '.hap',
+  },
+};
+
+export function versionCodeInPlatformRange(
+  platform: ReleasePlatform,
+  code: number,
+): boolean {
+  const [min, max] = PLATFORM_VERSION_RULES[platform].codeRange;
+  return Number.isInteger(code) && code >= min && code <= max;
+}
+
 export interface ReleaseRecord {
   platform: ReleasePlatform;
   versionName: string;
@@ -39,6 +86,8 @@ export interface ReleaseRecord {
   fileName: string;
   size: number;
   sha256: string;
+  /** 该端独立的推送开关：false 时只影响本端，其他端照常推送 */
+  enabled: boolean;
   /** 强制更新：客户端不允许跳过 */
   force: boolean;
   /** 低于该 versionCode 的客户端即使 skip 也会被强制更新（0 表示不限制） */
@@ -47,7 +96,11 @@ export interface ReleaseRecord {
 }
 
 export interface ReleaseConfig {
-  enabled: boolean;
+  /**
+   * @deprecated 全局开关已被每端 ReleaseRecord.enabled 取代。
+   * 仅为兼容旧清单保留；读取时会迁移到各端，写入后不再作为推送依据。
+   */
+  enabled?: boolean;
   updatedAt: string;
   releases: Partial<Record<ReleasePlatform, ReleaseRecord>>;
 }
@@ -59,7 +112,6 @@ const CONFIG_PATH = path.join(RELEASE_ROOT, 'releases.json');
 const MAX_PACKAGE_BYTES = 400 * 1024 * 1024; // 400 MB
 
 const EMPTY_CONFIG: ReleaseConfig = {
-  enabled: false,
   updatedAt: '',
   releases: {},
 };
@@ -71,29 +123,35 @@ export function isReleasePlatform(value: string): value is ReleasePlatform {
 function normalizeConfig(raw: unknown): ReleaseConfig {
   const data = (raw ?? {}) as Partial<ReleaseConfig>;
   const releases: Partial<Record<ReleasePlatform, ReleaseRecord>> = {};
+  // 旧清单只有一个全局 enabled。迁移时用它作为「未标注单端开关」的兜底，
+  // 这样从旧版本升级上来，各端推送状态保持原样，不会突然全开或全关。
+  const legacyEnabled = data.enabled !== false;
 
   for (const platform of RELEASE_PLATFORMS) {
     const item = data.releases?.[platform];
     if (!item || typeof item !== 'object') continue;
     if (!item.fileName || !Number.isFinite(item.versionCode)) continue;
+    const record = item as Partial<ReleaseRecord> & { enabled?: boolean };
     releases[platform] = {
       platform,
-      versionName: String(item.versionName || ''),
-      versionCode: Number(item.versionCode) || 0,
-      notes: Array.isArray(item.notes)
-        ? item.notes.map((n) => String(n)).filter(Boolean)
+      versionName: String(record.versionName || ''),
+      versionCode: Number(record.versionCode) || 0,
+      notes: Array.isArray(record.notes)
+        ? record.notes.map((n) => String(n)).filter(Boolean)
         : [],
-      fileName: String(item.fileName),
-      size: Number(item.size) || 0,
-      sha256: String(item.sha256 || ''),
-      force: Boolean(item.force),
-      minSupportedCode: Number(item.minSupportedCode) || 0,
-      publishedAt: String(item.publishedAt || ''),
+      fileName: String(record.fileName),
+      size: Number(record.size) || 0,
+      sha256: String(record.sha256 || ''),
+      // 新清单用单端 enabled；旧清单没有该字段时继承全局开关
+      enabled:
+        typeof record.enabled === 'boolean' ? record.enabled : legacyEnabled,
+      force: Boolean(record.force),
+      minSupportedCode: Number(record.minSupportedCode) || 0,
+      publishedAt: String(record.publishedAt || ''),
     };
   }
 
   return {
-    enabled: Boolean(data.enabled),
     updatedAt: String(data.updatedAt || ''),
     releases,
   };
@@ -149,7 +207,10 @@ function safeExt(name: string | undefined, platform: ReleasePlatform): string {
   return platform === 'harmony-phone' ? '.hap' : '.apk';
 }
 
-export async function saveRelease(input: UploadInput): Promise<ReleaseRecord> {
+export async function saveRelease(
+  input: UploadInput,
+  options?: { enabled?: boolean; skipVersionGuard?: boolean },
+): Promise<ReleaseRecord> {
   if (input.buffer.length === 0) throw new Error('安装包为空');
   if (input.buffer.length > MAX_PACKAGE_BYTES) {
     throw new Error('安装包超过 400 MB 限制');
@@ -158,6 +219,28 @@ export async function saveRelease(input: UploadInput): Promise<ReleaseRecord> {
     throw new Error('版本号（versionCode）必须为正整数');
   }
   if (!input.versionName.trim()) throw new Error('版本名称不能为空');
+
+  // 码段守卫：三端各自用 2xxx/3xxx/4xxx，从源头杜绝版本号相同/传错平台。
+  // GitHub 自动同步走 skipVersionGuard（老 Release 可能是旧码段），但管理后台手动上传强制校验。
+  if (!options?.skipVersionGuard && !versionCodeInPlatformRange(input.platform, input.versionCode)) {
+    const rule = PLATFORM_VERSION_RULES[input.platform];
+    throw new Error(
+      `versionCode ${input.versionCode} 不属于「${PLATFORM_LABELS[input.platform]}」` +
+        `的专属码段 ${rule.codeRange[0]}–${rule.codeRange[1]}，` +
+        `请用 ${rule.prefix} 开头的版本名（如 ${rule.prefix}1.0.0）并填写该段内的 versionCode。` +
+        `这样三端版本号物理上不可能相同。`,
+    );
+  }
+  // 版本名前缀守卫：手机 P / TV T / 鸿蒙 H
+  if (!options?.skipVersionGuard) {
+    const rule = PLATFORM_VERSION_RULES[input.platform];
+    if (!input.versionName.trim().toUpperCase().startsWith(rule.prefix)) {
+      throw new Error(
+        `版本名「${input.versionName}」应以 ${rule.prefix} 开头（如 ${rule.prefix}1.0.0），` +
+          `这是「${PLATFORM_LABELS[input.platform]}」的专属前缀，用于和其他端区分。`,
+      );
+    }
+  }
 
   const config = await readReleaseConfig();
   const previous = config.releases[input.platform];
@@ -175,15 +258,14 @@ export async function saveRelease(input: UploadInput): Promise<ReleaseRecord> {
     fileName,
     size: input.buffer.length,
     sha256: createHash('sha256').update(input.buffer).digest('hex'),
+    // 上传后该端独立开启推送；不影响其他任何端的开关状态
+    enabled: options?.enabled !== false,
     force: input.force,
     minSupportedCode: Math.max(0, Math.floor(input.minSupportedCode || 0)),
     publishedAt: new Date().toISOString(),
   };
 
   config.releases[input.platform] = record;
-  // 「上传并发布」就该真的对外发布：否则管理员传完包却收不到推送，
-  // 客户端只会显示「已是最新版本」，很难看出是总开关没开。
-  config.enabled = true;
   await writeReleaseConfig(config);
 
   // 旧包删除放到清单落盘之后，失败不影响本次发布
@@ -198,11 +280,27 @@ export async function saveRelease(input: UploadInput): Promise<ReleaseRecord> {
   return record;
 }
 
-export async function setReleaseEnabled(enabled: boolean): Promise<ReleaseConfig> {
+/**
+ * 只切换某一个端的推送开关，其他端完全不受影响。
+ * 该端尚未发布包时无需开关（没包本来就不推送），此时静默返回。
+ */
+export async function setReleaseEnabled(
+  platform: ReleasePlatform,
+  enabled: boolean,
+): Promise<ReleaseConfig> {
   const config = await readReleaseConfig();
-  config.enabled = enabled;
+  const record = config.releases[platform];
+  if (record) record.enabled = enabled;
   await writeReleaseConfig(config);
   return config;
+}
+
+/** 读取某端推送开关；没记录/没配置时默认开启（有包就推） */
+export function platformPushEnabled(
+  config: ReleaseConfig,
+  platform: ReleasePlatform,
+): boolean {
+  return config.releases[platform]?.enabled ?? true;
 }
 
 export async function updateReleaseMeta(

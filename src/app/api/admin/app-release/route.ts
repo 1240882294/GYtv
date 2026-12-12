@@ -43,10 +43,13 @@ async function withFileState(config: ReleaseConfig) {
     }),
   );
 
+  const records = platforms.filter(Boolean);
   return {
-    enabled: config.enabled,
+    // enabled 为兼容旧前端保留的汇总值：任意一端开启即为 true。
+    // 真正的开关以每个 release 记录上的 enabled 为准。
+    enabled: records.some((r) => r && r.enabled),
     updatedAt: config.updatedAt,
-    releases: platforms.filter(Boolean),
+    releases: records,
   };
 }
 
@@ -59,7 +62,7 @@ export async function GET(request: NextRequest) {
 
 /**
  * PATCH /api/admin/app-release
- * { enabled?: boolean }
+ * { platform, enabled: boolean } —— 切换某一端推送开关（只影响该端）
  * { platform, meta: { versionName?, notes?, force?, minSupportedCode? } }
  */
 export async function PATCH(request: NextRequest) {
@@ -77,14 +80,6 @@ export async function PATCH(request: NextRequest) {
       };
     };
 
-    if (typeof body.enabled === 'boolean' && !body.platform) {
-      const config = await setReleaseEnabled(body.enabled);
-      return NextResponse.json({
-        success: true,
-        data: await withFileState(config),
-      });
-    }
-
     if (body.platform) {
       if (!isReleasePlatform(body.platform)) {
         return NextResponse.json(
@@ -92,6 +87,16 @@ export async function PATCH(request: NextRequest) {
           { status: 400 },
         );
       }
+
+      // 单端推送开关：只改这一端，其他端不受影响
+      if (typeof body.enabled === 'boolean') {
+        const config = await setReleaseEnabled(body.platform, body.enabled);
+        return NextResponse.json({
+          success: true,
+          data: await withFileState(config),
+        });
+      }
+
       const meta = body.meta || {};
       const config = await updateReleaseMeta(body.platform, {
         versionName: meta.versionName,

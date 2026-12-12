@@ -1,7 +1,9 @@
 /* eslint-disable no-console */
 import {
   PLATFORM_LABELS,
+  PLATFORM_VERSION_RULES,
   packageStat,
+  platformPushEnabled,
   readReleaseConfig,
   saveRelease,
   type ReleasePlatform,
@@ -64,11 +66,28 @@ export interface RemotePackage {
 let cache: { at: number; map: Map<ReleasePlatform, RemotePackage> } | null = null;
 const inflight = new Map<ReleasePlatform, Promise<ReleaseRecord | null>>();
 
-function detectPlatform(fileName: string): ReleasePlatform | null {
+function detectPlatform(fileName: string, tag = ''): ReleasePlatform | null {
   const n = fileName.toLowerCase();
+  const t = tag.toLowerCase();
   const isHap = n.endsWith('.hap');
-  if (isHap || n.includes('harmony') || n.includes('鸿蒙')) return 'harmony-phone';
-  if (!n.endsWith('.apk')) return null;
+  if (
+    isHap ||
+    n.includes('harmony') ||
+    n.includes('鸿蒙') ||
+    t.startsWith('harmony-')
+  )
+    return 'harmony-phone';
+  if (!n.endsWith('.apk')) {
+    // tag 明确标注平台的，即使 asset 命名不规范也认
+    if (t.startsWith('phone-')) return 'android-phone';
+    if (t.startsWith('tv-')) return 'android-tv';
+    return null;
+  }
+
+  // 优先用 tag 的平台前缀（phone-v*/tv-v*），每端独立 Release 时最可靠
+  if (t.startsWith('phone-')) return 'android-phone';
+  if (t.startsWith('tv-')) return 'android-tv';
+  if (t.startsWith('harmony-')) return 'harmony-phone';
 
   const looksPhone = n.includes('phone') || n.includes('手机');
   const looksTv =
@@ -88,6 +107,15 @@ function detectVersionCode(
   body: string,
   tag: string,
 ): number | null {
+  // 新约定：tag 形如 phone-v2001 / tv-v3001 / harmony-v4001
+  const fromTagPrefix = new RegExp(
+    `^(?:${Object.values(PLATFORM_VERSION_RULES)
+      .map((r) => r.tagPrefix)
+      .join('|')})-v(\\d+)$`,
+    'i',
+  ).exec(tag);
+  if (fromTagPrefix) return Number.parseInt(fromTagPrefix[1], 10);
+
   const fromName = /[-_.]v?(\d+)\.(?:apk|hap)$/i.exec(fileName);
   if (fromName) return Number.parseInt(fromName[1], 10);
 
@@ -100,14 +128,30 @@ function detectVersionCode(
   return null;
 }
 
-function detectVersionName(fileName: string, body: string, tag: string): string {
+function detectVersionName(
+  fileName: string,
+  body: string,
+  tag: string,
+  platform: ReleasePlatform,
+): string {
+  const prefix = PLATFORM_VERSION_RULES[platform].prefix;
   const fromBody = /versionName\s*[:=]\s*([\w.\-]+)/i.exec(body);
-  if (fromBody) return fromBody[1].trim();
+  if (fromBody) {
+    const name = fromBody[1].trim();
+    // 统一带上本端前缀，避免同步来的版本名和管理端规则不一致
+    return name.toUpperCase().startsWith(prefix) ? name : `${prefix}${name.replace(/^[PTH]/i, '')}`;
+  }
 
-  const fromName = /v(\d+\.\d+(?:\.\d+)?)/i.exec(fileName);
-  if (fromName) return fromName[1];
+  // 从 tag 里的语义版本提取：phone-v1.2.0 → P1.2.0
+  const fromTag = /v(\d+\.\d+(?:\.\d+)?)/i.exec(tag);
+  if (fromTag) return `${prefix}${fromTag[1]}`;
 
-  return tag.replace(/^(app-|release-)/i, '').replace(/^v/i, '');
+  const fromName = /v?(\d+\.\d+(?:\.\d+)?)/i.exec(fileName);
+  if (fromName) return `${prefix}${fromName[1]}`;
+
+  // 兜底：phone-v2001 → P2001
+  const code = /-v(\d+)$/i.exec(tag);
+  return `${prefix}${code ? code[1] : '1.0.0'}`;
 }
 
 function parseNotes(body: string): string[] {
@@ -181,7 +225,7 @@ export async function listRemotePackages(): Promise<
 
     for (const release of releases) {
       for (const asset of release.assets || []) {
-        const platform = detectPlatform(asset.name);
+        const platform = detectPlatform(asset.name, release.tag_name);
         if (!platform) continue;
 
         const body = release.body || '';
@@ -198,6 +242,7 @@ export async function listRemotePackages(): Promise<
             asset.name,
             body,
             release.tag_name,
+            platform,
           ),
           notes: parseNotes(body),
           assetName: asset.name,
@@ -260,16 +305,23 @@ export function syncRemotePackage(
   const task = (async () => {
     try {
       const buffer = await download(remote);
-      const record = await saveRelease({
-        platform: remote.platform,
-        buffer,
-        versionName: remote.versionName,
-        versionCode: remote.versionCode,
-        notes: remote.notes,
-        force: false,
-        minSupportedCode: 0,
-        originalName: remote.assetName,
-      });
+      // 同步来的包保持该端原有推送开关（管理员关掉的端不会被 GitHub 同步偷偷打开），
+      // 老 Release 可能是旧码段/旧版本名，跳过管理端的码段守卫。
+      const config = await readReleaseConfig();
+      const enabled = platformPushEnabled(config, remote.platform);
+      const record = await saveRelease(
+        {
+          platform: remote.platform,
+          buffer,
+          versionName: remote.versionName,
+          versionCode: remote.versionCode,
+          notes: remote.notes,
+          force: false,
+          minSupportedCode: 0,
+          originalName: remote.assetName,
+        },
+        { enabled, skipVersionGuard: true },
+      );
       console.log(
         `已从 GitHub 同步 ${PLATFORM_LABELS[remote.platform]} ${remote.versionName}（${remote.versionCode}）`,
       );

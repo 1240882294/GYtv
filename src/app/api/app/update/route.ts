@@ -103,8 +103,9 @@ export async function GET(request: NextRequest) {
       const downloadPath = `/api/app/download?platform=${platform}`;
       const origin = resolveOrigin(request);
       const hasUpdate = remote.versionCode > versionCode;
-      // 本地总开关被明确关掉时，不因为 GitHub 有包就强行推送
-      const enabled = local ? config.enabled : true;
+      // 只看本端开关：某端被单独关掉时，不因为 GitHub 有包就强行推送它，
+      // 但其他端完全不受影响。
+      const enabled = local ? local.enabled : true;
 
       if (hasUpdate && enabled) void syncRemotePackage(remote);
 
@@ -166,7 +167,7 @@ export async function GET(request: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        enabled: config.enabled,
+        enabled: false,
         platform,
         platformLabel: PLATFORM_LABELS[platform],
         hasUpdate: false,
@@ -181,9 +182,11 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const hasUpdate = config.enabled && versionCode < latest.versionCode;
+    // 三端完全独立：hasUpdate / mustUpdate / enabled 只看本端记录，
+    // 任何一端的开关、强制更新、最低版本都不会影响其他端。
+    const hasUpdate = latest.enabled && versionCode < latest.versionCode;
     const mustUpdate =
-      config.enabled &&
+      latest.enabled &&
       (latest.force ||
         (latest.minSupportedCode > 0 && versionCode < latest.minSupportedCode));
 
@@ -193,12 +196,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        enabled: config.enabled,
+        enabled: latest.enabled,
         platform,
         platformLabel: PLATFORM_LABELS[platform],
         hasUpdate,
         mustUpdate,
-        reason: !config.enabled
+        reason: !latest.enabled
           ? 'disabled'
           : hasUpdate
             ? 'update'

@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   RefreshCw,
-  Send,
   Smartphone,
   Trash2,
   Tv,
@@ -26,6 +25,7 @@ interface ReleaseRecord {
   size: number;
   sizeText: string;
   sha256: string;
+  enabled: boolean;
   force: boolean;
   minSupportedCode: number;
   publishedAt: string;
@@ -42,20 +42,26 @@ const PLATFORMS = [
   {
     key: 'android-phone',
     name: '安卓手机端',
-    hint: 'APK · Android 5.0+',
+    hint: 'APK · Android 5.0+ · P 开头 / 2xxx',
     icon: Smartphone,
+    prefix: 'P',
+    codeBase: 2001,
   },
   {
     key: 'android-tv',
     name: '安卓 TV 端',
-    hint: 'APK · Android 4.0+ 单包',
+    hint: 'APK · Android 4.0+ 单包 · T 开头 / 3xxx',
     icon: Tv,
+    prefix: 'T',
+    codeBase: 3001,
   },
   {
     key: 'harmony-phone',
     name: '鸿蒙手机端',
-    hint: 'HAP · HarmonyOS 6.0（需签名）',
+    hint: 'HAP · HarmonyOS 6.0（需签名）· H 开头 / 4xxx',
     icon: Smartphone,
+    prefix: 'H',
+    codeBase: 4001,
   },
 ] as const;
 
@@ -115,31 +121,6 @@ export default function AppReleasePage() {
     return map;
   }, [data]);
 
-  const toggleEnabled = async () => {
-    if (!data) return;
-    setBusy('enabled');
-    try {
-      const res = await fetch('/api/admin/app-release', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !data.enabled }),
-      });
-      const json = await res.json();
-      if (!json.success) throw new Error(json.error || '保存失败');
-      setData(json.data);
-      setMsg({
-        type: 'ok',
-        text: json.data.enabled
-          ? '已开启远程更新推送，客户端下次检查即可收到新版本'
-          : '已关闭远程更新推送，客户端将不再收到提示',
-      });
-    } catch (e) {
-      setMsg({ type: 'err', text: e instanceof Error ? e.message : '保存失败' });
-    } finally {
-      setBusy('');
-    }
-  };
-
   return (
     <div className='min-h-screen bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-100'>
       <div className='mx-auto max-w-5xl px-4 py-8 sm:px-6'>
@@ -170,47 +151,11 @@ export default function AppReleasePage() {
           </div>
         )}
 
-        {/* 总开关 */}
-        <div className='mb-6 rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900'>
-          <div className='flex flex-wrap items-center justify-between gap-4'>
-            <div>
-              <div className='flex items-center gap-2 text-base font-semibold'>
-                <Send className='h-4 w-4 text-blue-600' />
-                远程更新推送
-              </div>
-              <p className='mt-1 text-sm text-gray-500 dark:text-gray-400'>
-                关闭后，所有客户端检查更新都会返回“无新版本”，已发布安装包仍可手动下载。
-              </p>
-            </div>
-            <button
-              onClick={toggleEnabled}
-              disabled={loading || busy === 'enabled'}
-              className={`relative h-8 w-16 rounded-full transition ${
-                data?.enabled ? 'bg-green-600' : 'bg-gray-300 dark:bg-gray-700'
-              }`}
-              aria-label='切换远程更新推送'
-            >
-              <span
-                className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                  data?.enabled ? 'left-9' : 'left-1'
-                }`}
-              />
-            </button>
-          </div>
-          <div className='mt-3 flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-gray-500 dark:text-gray-400'>
-            <span>
-              状态：
-              {data?.enabled ? (
-                <b className='text-green-600 dark:text-green-400'>已开启</b>
-              ) : (
-                <b className='text-gray-500'>已关闭</b>
-              )}
-            </span>
-            <span>最后变更：{fmtDate(data?.updatedAt || '')}</span>
-            <span className='font-mono'>
-              检查接口：/api/app/update?platform=…&amp;versionCode=…
-            </span>
-          </div>
+        <div className='mb-6 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm leading-6 text-blue-800 dark:border-blue-900 dark:bg-blue-900/20 dark:text-blue-200'>
+          <b>三端独立发布：</b>手机 <code>P1.x.x / 2xxx</code>、TV{' '}
+          <code>T1.x.x / 3xxx</code>、鸿蒙{' '}
+          <code>H1.x.x / 4xxx</code>，版本号与 versionCode 完全隔离。
+          每个平台各自一个推送开关、各自一个 GitHub Release，互不影响、各修各的。
         </div>
 
         {loading ? (
@@ -242,14 +187,17 @@ export default function AppReleasePage() {
         <div className='mt-8 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm leading-6 text-blue-800 dark:border-blue-900 dark:bg-blue-900/20 dark:text-blue-200'>
           <b>使用说明：</b>
           <br />
-          1. 上传新包时，<b>versionCode 必须大于已安装客户端的 versionCode</b>，否则客户端不会提示更新。
+          1. 三端版本号固定隔离：手机以 <b>P</b> 开头、versionCode 用 <b>2xxx</b>；TV 以{' '}
+          <b>T</b> 开头、用 <b>3xxx</b>；鸿蒙以 <b>H</b> 开头、用 <b>4xxx</b>。填错会被拦下，物理上杜绝撞号。
           <br />
-          2. 勾选「强制更新」后，客户端弹窗无法跳过；设置「最低支持版本」可让过旧客户端被强制升级。
+          2. 每个平台卡片右上角有<b>独立推送开关</b>，关掉某端不影响其他两端；上传新包时 versionCode 必须大于该端已装客户端。
           <br />
-          3. 安装包保存在容器 <code>/app/data/releases</code>，对应 NAS 的{' '}
+          3. 勾选「强制更新」后，客户端弹窗无法跳过；设置「最低支持版本」可让过旧客户端被强制升级。
+          <br />
+          4. 安装包保存在容器 <code>/app/data/releases</code>，对应 NAS 的{' '}
           <code>/volume1/docker/gytv/app/releases</code>，重建容器不会丢。
           <br />
-          4. 鸿蒙 HAP 受系统限制不能静默安装，客户端会引导用户用浏览器下载后手动安装。
+          5. 鸿蒙 HAP 受系统限制不能静默安装，客户端会引导用户用浏览器下载后手动安装。
         </div>
       </div>
     </div>
@@ -279,11 +227,12 @@ function PlatformCard({
   const [force, setForce] = useState(false);
   const [minCode, setMinCode] = useState('0');
   const [saving, setSaving] = useState(false);
+  const [toggling, setToggling] = useState(false);
 
   useEffect(() => {
     if (!expanded) return;
-    setVersionName(record?.versionName || '');
-    setVersionCode(record ? String(record.versionCode + 1) : '1');
+    setVersionName(record?.versionName || `${platform.prefix}1.0.0`);
+    setVersionCode(record ? String(record.versionCode + 1) : String(platform.codeBase));
     setNotes((record?.notes || []).join('\n'));
     setForce(record?.force || false);
     setMinCode(String(record?.minSupportedCode || 0));
@@ -387,6 +336,32 @@ function PlatformCard({
     }
   };
 
+  const togglePush = async () => {
+    if (!record) return;
+    setToggling(true);
+    try {
+      const res = await fetch('/api/admin/app-release', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: platform.key, enabled: !record.enabled }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || '保存失败');
+      const updated = json.data.releases.find(
+        (r: ReleaseRecord) => r.platform === platform.key,
+      );
+      onChanged(json.data);
+      onMessage({
+        type: 'ok',
+        text: `${platform.name} 推送已${updated?.enabled ? '开启' : '关闭'}，仅影响本端`,
+      });
+    } catch (e) {
+      onMessage({ type: 'err', text: e instanceof Error ? e.message : '保存失败' });
+    } finally {
+      setToggling(false);
+    }
+  };
+
   const downloadUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/app/download?platform=${platform.key}`
@@ -411,6 +386,11 @@ function PlatformCard({
                   未发布
                 </span>
               )}
+              {record && !record.enabled && (
+                <span className='rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-gray-700 dark:text-gray-300'>
+                  已暂停推送
+                </span>
+              )}
               {record?.force && (
                 <span className='rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/30 dark:text-red-300'>
                   强制更新
@@ -433,12 +413,32 @@ function PlatformCard({
             )}
           </div>
         </div>
-        <button
-          onClick={onExpand}
-          className='rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-700'
-        >
-          {expanded ? '收起' : record ? '发布新版本' : '上传安装包'}
-        </button>
+        <div className='flex items-center gap-3'>
+          {record && (
+            <button
+              onClick={togglePush}
+              disabled={toggling}
+              title={`${record.enabled ? '关闭' : '开启'}${platform.name}推送（不影响其他端）`}
+              className={`relative h-7 w-12 shrink-0 rounded-full transition disabled:opacity-50 ${
+                record.enabled
+                  ? 'bg-green-600'
+                  : 'bg-gray-300 dark:bg-gray-700'
+              }`}
+            >
+              <span
+                className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${
+                  record.enabled ? 'left-6' : 'left-1'
+                }`}
+              />
+            </button>
+          )}
+          <button
+            onClick={onExpand}
+            className='rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-700'
+          >
+            {expanded ? '收起' : record ? '发布新版本' : '上传安装包'}
+          </button>
+        </div>
       </div>
 
       {record && !expanded && record.notes.length > 0 && (
@@ -460,7 +460,7 @@ function PlatformCard({
                 className={inputClass}
                 value={versionName}
                 onChange={(e) => setVersionName(e.target.value)}
-                placeholder='例如 1.1.1'
+                placeholder={`例如 ${platform.prefix}1.0.0`}
               />
             </label>
             <label className='text-sm'>
@@ -472,7 +472,7 @@ function PlatformCard({
                 value={versionCode}
                 onChange={(e) => setVersionCode(e.target.value)}
                 inputMode='numeric'
-                placeholder='例如 3'
+                placeholder={`例如 ${platform.codeBase}`}
               />
             </label>
           </div>
