@@ -117,6 +117,28 @@ export async function rewriteEpisodesForAdFilter<
   return { ...result, episodes: rewritten };
 }
 
+/**
+ * 给「候选线路」生成广告过滤代理地址，口径与 /api/detail 完全一致。
+ *
+ * 目的：客户端在 /api/play/candidates 里既拿到原始 m3u8（用于自己测速），
+ * 也能直接拿到过滤后的可播地址，从而**不必再打一次 /api/detail**。
+ * 这一步很重要——candidates 已经拉过一轮上游详情，紧接着再拉一次很容易
+ * 触发资源站限流/超时，客户端就会卡在「读取详情失败」。
+ */
+export async function buildProxyEpisodes(
+  episodes: string[],
+  sourceKey: string | undefined,
+  request: NextRequest,
+): Promise<string[]> {
+  if (!Array.isArray(episodes) || episodes.length === 0) return episodes;
+  const adminConfig = await safeGetConfig();
+  if (!shouldUseServerSideEpisodeProxy(adminConfig, request)) return episodes;
+  if (isSourceDisabled(adminConfig, sourceKey)) return episodes;
+  return episodes.map((ep) =>
+    shouldRewriteEpisode(ep) ? buildFilterProxyUrl(request, ep) : ep,
+  );
+}
+
 export async function rewriteEpisodesForAdFilterMany(
   results: SearchResult[],
   request: NextRequest,

@@ -1,14 +1,39 @@
+/* eslint-disable no-console */
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { cachedJson } from '@/lib/api-cache';
-import { getAvailableApiSites, getCacheTime } from '@/lib/config';
+import { ApiSite, getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { featureGuard } from '@/lib/feature-guard';
 import { getDetailFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilter } from '@/lib/episode-rewriter';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
+
+/**
+ * 详情抓取带一次重试。
+ * 资源站偶发 5xx / 连接被掐很常见（尤其是刚被并发拉过一轮详情之后），
+ * 重试一次基本都能过，比直接把 500 抛给客户端体验好得多。
+ */
+async function fetchDetailWithRetry(apiSite: ApiSite, id: string) {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      return await getDetailFromApi(apiSite, id);
+    } catch (error) {
+      lastError = error;
+      console.warn(
+        `[Detail] 第 ${attempt} 次抓取失败`,
+        apiSite.key,
+        id,
+        error instanceof Error ? error.message : error,
+      );
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+  }
+  throw lastError;
+}
 
 export async function GET(request: NextRequest) {
   const disabled = featureGuard('detail');
@@ -58,7 +83,7 @@ export async function GET(request: NextRequest) {
     const { data: result, meta } = await cachedJson(
       `detail:${sourceCode}:${id}`,
       { ttl: 1800, stale: 12 * 3600 },
-      () => getDetailFromApi(apiSite, id),
+      () => fetchDetailWithRetry(apiSite, id),
     );
 
     const finalResult = await rewriteEpisodesForAdFilter(result, request);
@@ -74,12 +99,17 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
+    const details = error instanceof Error ? error.message : 'unknown error';
+    console.error('[Detail] 读取详情失败', sourceCode, id, details);
     return NextResponse.json(
       {
         error: '读取详情失败',
-        details: error instanceof Error ? error.message : 'unknown error',
+        details,
+        source: sourceCode,
+        id,
+        retryable: true,
       },
-      { status: 500 },
+      { status: 502 },
     );
   }
 }

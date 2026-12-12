@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { verifyApiAuth } from '@/lib/auth';
 import { collectCandidateSources } from '@/lib/candidate-sources';
+import { buildProxyEpisodes } from '@/lib/episode-rewriter';
 import { featureGuard } from '@/lib/feature-guard';
 
 export const runtime = 'nodejs';
@@ -63,12 +64,28 @@ export async function GET(request: NextRequest) {
       searchParams,
     });
 
+    // 每条候选同时给两种地址：
+    // - episodes：上游原始 m3u8，供客户端在自己网络下测速
+    // - episodes_proxied：广告过滤代理地址，客户端可直接播放
+    //   有了它，客户端选中最优线路后不必再调 /api/detail（少一次上游请求，
+    //   避免资源站限流导致的「读取详情失败」）
+    const candidates = await Promise.all(
+      result.candidates.map(async (item) => ({
+        ...item,
+        episodes_proxied: await buildProxyEpisodes(
+          item.episodes,
+          item.source,
+          request,
+        ),
+      })),
+    );
+
     return NextResponse.json(
       {
         success: true,
         q: result.q,
         content_key: result.content_key,
-        candidates: result.candidates,
+        candidates,
         count: result.count,
         duration_ms: result.durationMs,
         // 明确告诉客户端：测速择优由客户端执行，服务端不测速
