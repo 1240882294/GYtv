@@ -1,2 +1,17 @@
 .env
 .env*.local
+
+# 依赖与构建产物由镜像内自行安装/生成，避免污染构建上下文与镜像层
+node_modules
+.pnpm-store
+.next
+out
+
+# 与本服务镜像无关的仓库内容
+.git
+.gitignore
+apps
+交付
+docs
+*.log
+.DS_Store

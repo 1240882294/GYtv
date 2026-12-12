@@ -1,8 +1,16 @@
 # ---- 第 1 阶段：安装依赖 ----
 FROM node:20-alpine AS deps
 
+# npm 源可配置：默认官方源；网络受限环境可在构建时覆盖
+#   docker build --build-arg NPM_REGISTRY=https://registry.npmmirror.com -t gytv:x .
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV COREPACK_NPM_REGISTRY=$NPM_REGISTRY
+ENV npm_config_registry=$NPM_REGISTRY
+
 # 启用 corepack 并激活 pnpm（Node20 默认提供 corepack）
-RUN corepack enable && corepack prepare pnpm@10.14.0 --activate
+RUN corepack enable \
+  && corepack prepare pnpm@10.14.0 --activate \
+  && pnpm --version
 
 WORKDIR /app
 
@@ -14,7 +22,11 @@ RUN pnpm install --frozen-lockfile
 
 # ---- 第 2 阶段：构建项目 ----
 FROM node:20-alpine AS builder
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV COREPACK_NPM_REGISTRY=$NPM_REGISTRY
+ENV npm_config_registry=$NPM_REGISTRY
 RUN corepack enable && corepack prepare pnpm@10.14.0 --activate \
+  && pnpm --version \
   && apk add --no-cache ca-certificates
 WORKDIR /app
 
