@@ -87,6 +87,8 @@ export async function GET(request: NextRequest) {
         poster: bestWithProxy.poster,
         desc: bestWithProxy.desc,
         type_name: bestWithProxy.type_name,
+        // 与客户端 parseItem 对齐：remarks 用于集数/评分提示，缺省时端上有「共 N 集」兜底
+        remarks: bestWithProxy.remarks || '',
         douban_id: bestWithProxy.douban_id,
         tmdb_id: bestWithProxy.tmdb_id,
         episodes: bestWithProxy.episodes,
