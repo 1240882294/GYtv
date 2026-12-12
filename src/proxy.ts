@@ -147,8 +147,10 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/api/search',
     '/api/categories',
     '/api/detail',
-    // 服务端择优取址：与 /api/detail 同为播放数据接口，公开模式下需同样放行，
-    // 否则三端在公开模式下取不到最优线路地址。
+    // 播放候选线路接口（客户端自行测速择优）：与 /api/detail 同为播放数据接口，
+    // 公开模式下需同样放行，否则三端在公开模式下取不到候选线路。
+    '/api/play/candidates',
+    // 旧的 /api/play/best 保留为兼容层（deprecated），仍放行以免旧客户端报错。
     '/api/play/best',
     '/api/playrecords',
     '/api/favorites',
