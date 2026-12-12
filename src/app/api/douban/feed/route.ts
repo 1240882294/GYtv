@@ -80,8 +80,10 @@ export async function GET(request: NextRequest) {
       },
       {
         headers: {
-          // 客户端与 CDN 都可短缓存，真正的长缓存由服务端文件承担
-          'Cache-Control': 'public, max-age=60, s-maxage=300',
+          // 分页数据绝不能进任何中间缓存：Lucky/Nginx/CDN/OkHttp 只要缓存了
+          // 一次「只有一页」的旧响应，服务端修好客户端也还是翻不出第二页。
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+          Pragma: 'no-cache',
           'X-GYTV-Feed-Source': data.source,
           'X-GYTV-Feed-Stale': String(data.stale),
         },
