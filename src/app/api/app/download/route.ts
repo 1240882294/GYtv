@@ -10,7 +10,12 @@ import {
   readReleaseConfig,
   releaseFilePath,
 } from '@/lib/app-release';
-import { ensureLocalPackage } from '@/lib/github-release';
+import {
+  ensureLocalPackage,
+  ensureRemoteReady,
+  peekRemotePackages,
+  resolveRemotePackage,
+} from '@/lib/github-release';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -42,15 +47,38 @@ type Resolved =
  * 后台继续下载，客户端十几秒后重试即可命中本地文件。
  */
 async function resolveWithSync(platform: string | null): Promise<Resolved> {
-  const local = await resolvePackage(platform);
-  if (local) return { status: 'ready', ...local };
   if (!platform || !isReleasePlatform(platform)) return { status: 'missing' };
+
+  let local = await resolvePackage(platform);
+
+  // 关键：update 接口报的是 GitHub 上最新版本（如 vc8），
+  // 但本地 releases.json 可能还指向旧包（vc7）。若这里直接返回旧包，
+  // 客户端会因为「期望大小 != 实际大小」判定安装包不完整，续传时又撞上 416，
+  // 电视端甚至装上旧版。所以 GitHub 有更新版本时，必须先同步覆盖本地旧包。
+  let remote = peekRemotePackages()?.get(platform) ?? null;
+  // 没有缓存时主动查一次 GitHub（本地有包才更需要确认是不是旧包），
+  // 有 5 分钟缓存 + API 重试，正常情况下不会拖慢下载。
+  if (!remote) remote = await resolveRemotePackage(platform);
+  if (remote && (!local || remote.versionCode > local.record.versionCode)) {
+    const state = await ensureRemoteReady(platform, remote);
+    if (state === 'pending') return { status: 'pending' };
+    // 同步后重新读取——此时 releases.json 已指向新包
+    const fresh = await resolvePackage(platform);
+    if (fresh && fresh.record.versionCode >= remote.versionCode) {
+      return { status: 'ready', ...fresh };
+    }
+    // 同步失败但本地还有旧包：退回旧包总比 404 好（版本号仍由 update 决定）
+    if (local) return { status: 'ready', ...local };
+    return { status: 'missing' };
+  }
+
+  if (local) return { status: 'ready', ...local };
 
   const result = await ensureLocalPackage(platform);
   if (result === 'pending') return { status: 'pending' };
 
-  const synced = await resolvePackage(platform);
-  if (synced) return { status: 'ready', ...synced };
+  local = await resolvePackage(platform);
+  if (local) return { status: 'ready', ...local };
   return { status: 'missing' };
 }
 
@@ -117,6 +145,32 @@ export async function GET(request: NextRequest) {
       return new NextResponse(null, {
         status: 416,
         headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` },
+      });
+    }
+
+    // 客户端若残留了上个版本的半截文件，续传起点会落在当前包之外（触发 416），
+    // 或虽在包内但内容其实属于旧版本。这两种情况都改为回退 200 全量，
+    // 让客户端丢弃旧文件从头写，避免拼出损坏的 APK。
+    const requestedStart = match[1]
+      ? Number.parseInt(match[1], 10)
+      : Number.isNaN(Number.parseInt(match[2], 10))
+        ? 0
+        : Math.max(0, size - Number.parseInt(match[2], 10));
+    if (requestedStart >= size) {
+      const stream = createReadStream(filePath);
+      return new NextResponse(Readable.toWeb(stream) as unknown as ReadableStream, {
+        status: 200,
+        headers: { ...baseHeaders, 'Content-Length': String(size) },
+      });
+    }
+    if (request.headers.get('if-none-match') && requestedStart > 0) {
+      // 带了 If-None-Match 说明客户端想续传；若 ETag 与当前包不符，
+      // 说明它的半截文件来自旧版本，回退全量。
+      // （上面已处理完全相等命中 304 的情况，这里剩下的都是不相等）
+      const stream = createReadStream(filePath);
+      return new NextResponse(Readable.toWeb(stream) as unknown as ReadableStream, {
+        status: 200,
+        headers: { ...baseHeaders, 'Content-Length': String(size) },
       });
     }
 

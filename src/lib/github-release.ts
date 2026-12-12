@@ -327,6 +327,24 @@ async function withTimeout<T>(
 export type EnsureResult = 'ready' | 'missing' | 'pending';
 
 /**
+ * 下载接口用：远端版本比本地新时，等待把新包同步覆盖到本地后再返回。
+ * 与 update 接口触发的同步共用同一个 inflight Promise，不会重复下载。
+ */
+export async function ensureRemoteReady(
+  platform: ReleasePlatform,
+  remote: RemotePackage,
+  waitMs = Number(process.env.GYTV_RELEASE_WAIT_MS || 20_000),
+): Promise<EnsureResult> {
+  const task = syncRemotePackage(remote).then((record) =>
+    record ? ('ready' as const) : ('missing' as const),
+  );
+  const result = await withTimeout(task, waitMs);
+  if (result === 'timeout') return 'pending';
+  // 同步失败也不回退到旧包：版本对不上会让客户端下到损坏的安装包
+  return result;
+}
+
+/**
  * 下载接口用：本地缺包时触发同步，最多阻塞 waitMs 毫秒。
  *
  * 之所以要有上限：NAS 到 GitHub 可能只有几百 KB/s，一个 9 MB 的包要几十秒，
