@@ -6,6 +6,7 @@ import {
   PLATFORM_LABELS,
   readReleaseConfig,
 } from '@/lib/app-release';
+import { CURRENT_VERSION } from '@/lib/version';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -61,6 +62,7 @@ export async function GET(request: NextRequest) {
         platformLabel: PLATFORM_LABELS[platform],
         hasUpdate: false,
         reason: 'not-published',
+        serverVersion: CURRENT_VERSION,
         currentVersionCode: versionCode,
         latest: null,
         serverTime: Date.now(),
@@ -84,6 +86,7 @@ export async function GET(request: NextRequest) {
         platformLabel: PLATFORM_LABELS[platform],
         hasUpdate,
         mustUpdate,
+        serverVersion: CURRENT_VERSION,
         currentVersionCode: versionCode,
         latest: {
           versionName: latest.versionName,

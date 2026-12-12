@@ -11,6 +11,19 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
+    version: '1.1.1',
+    date: '2026-12-12',
+    added: [
+      '🩺 更新检查诊断: /api/app/update 返回 serverVersion，客户端能显示服务端版本',
+    ],
+    changed: [
+      '💬 客户端检查更新失败时按原因分级提示（服务端旧版 / 被代理拦截 / 网络不通 / 证书问题），不再一律显示「网络不可用」',
+    ],
+    fixed: [
+      '🐞 修复旧服务端无更新接口时客户端误报「网络不可用」的问题',
+    ],
+  },
+  {
     version: '1.1.0',
     date: '2026-12-12',
     added: [

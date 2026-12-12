@@ -19,7 +19,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/gytv
-  VERSION: v1.1.0
+  VERSION: v1.1.1
 
 jobs:
   # 两个架构各自在原生 runner 上构建，避免 QEMU 模拟导致构建时间翻几倍
