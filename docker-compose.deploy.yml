@@ -72,6 +72,11 @@ services:
       GYTV_GITHUB_TOKEN: ${GYTV_GITHUB_TOKEN:-}
       # 可选：GitHub 加速前缀，例如 https://ghfast.top
       GYTV_GITHUB_MIRROR: ${GYTV_GITHUB_MIRROR:-}
+      # 启动后自动预热安装包（默认开启）。关掉填 false，就不会在启动时去 GitHub 拉包。
+      GYTV_RELEASE_PREWARM: ${GYTV_RELEASE_PREWARM:-true}
+      # 下载接口等本地包的最长时间（毫秒）。超过就先回 503 让客户端重试，
+      # 后台继续下载，避免被前面的反向代理按 504 掐断。
+      GYTV_RELEASE_WAIT_MS: ${GYTV_RELEASE_WAIT_MS:-20000}
       # 本地缓存上限（GB），超出后按最久未使用自动淘汰
       GYTV_CACHE_MAX_GB: ${GYTV_CACHE_MAX_GB:-4}
     volumes:

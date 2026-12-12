@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 import {
   PLATFORM_LABELS,
+  packageStat,
   readReleaseConfig,
   saveRelease,
   type ReleasePlatform,
@@ -261,14 +262,80 @@ export async function resolveRemotePackage(
   return map.get(platform) ?? null;
 }
 
-/** 下载接口用：本地缺包时阻塞等同步完成 */
+/** 本地是否真的有一份可用的包（记录存在但文件丢了不算） */
+async function hasLocalPackage(platform: ReleasePlatform): Promise<boolean> {
+  const config = await readReleaseConfig();
+  const record = config.releases[platform];
+  if (!record) return false;
+  const stat = await packageStat(record);
+  return stat.exists && stat.size > 0;
+}
+
+async function withTimeout<T>(
+  task: Promise<T>,
+  ms: number,
+): Promise<T | 'timeout'> {
+  if (ms <= 0) return 'timeout';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export type EnsureResult = 'ready' | 'missing' | 'pending';
+
+/**
+ * 下载接口用：本地缺包时触发同步，最多阻塞 waitMs 毫秒。
+ *
+ * 之所以要有上限：NAS 到 GitHub 可能只有几百 KB/s，一个 9 MB 的包要几十秒，
+ * 而前面的反向代理（Lucky / Nginx）通常 30–60 秒就 504，客户端只会看到
+ * 「下载失败（HTTP 504）」这种没法解释的错。这里主动在超时前返回 pending，
+ * 后台继续下载，客户端隔十几秒重试就能直接命中本地文件。
+ */
 export async function ensureLocalPackage(
   platform: ReleasePlatform,
-): Promise<boolean> {
-  const config = await readReleaseConfig();
-  if (config.releases[platform]) return true;
+  waitMs = Number(process.env.GYTV_RELEASE_WAIT_MS || 20_000),
+): Promise<EnsureResult> {
+  if (await hasLocalPackage(platform)) return 'ready';
 
   const remote = await resolveRemotePackage(platform);
-  if (!remote) return false;
-  return Boolean(await syncRemotePackage(remote));
+  if (!remote) return 'missing';
+
+  const task = syncRemotePackage(remote).then(
+    (record) => (record ? ('ready' as const) : ('missing' as const)),
+  );
+
+  const result = await withTimeout(task, waitMs);
+  return result === 'timeout' ? 'pending' : result;
+}
+
+/**
+ * 预热：把 GitHub 上有、本地完全没有的平台的包提前拉到本地。
+ *
+ * 触发时机是「任意客户端检查更新」和「服务启动后」，这样用户点下载时
+ * 包一般已经在本地，不会走到上面那段要等网络的路径。
+ * 本地已有包（哪怕版本较旧）时不动它——后台手工上传的包优先级最高。
+ */
+export async function prewarmMissingReleases(): Promise<void> {
+  try {
+    const config = await readReleaseConfig();
+    const map = await listRemotePackages();
+    const targets: RemotePackage[] = [];
+    for (const remote of map.values()) {
+      if (config.releases[remote.platform]) continue;
+      if (await hasLocalPackage(remote.platform)) continue;
+      targets.push(remote);
+    }
+    if (!targets.length) return;
+    await Promise.all(targets.map((remote) => syncRemotePackage(remote)));
+  } catch (error) {
+    console.error('预热安装包失败', error);
+  }
 }

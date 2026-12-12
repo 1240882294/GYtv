@@ -8,6 +8,7 @@ import {
 } from '@/lib/app-release';
 import {
   peekRemotePackages,
+  prewarmMissingReleases,
   resolveRemotePackage,
   syncRemotePackage,
 } from '@/lib/github-release';
@@ -77,6 +78,10 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    // 只要有客户端来查更新，就顺手把「GitHub 上有、本地还没有」的平台的包
+    // 在后台拉下来。用户真正点下载时多半已经就绪，不用现等网络。
+    void prewarmMissingReleases();
+
     const config = await readReleaseConfig();
     const local = config.releases[platform];
 

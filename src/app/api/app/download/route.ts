@@ -30,17 +30,44 @@ async function resolvePackage(platform: string | null) {
   return { record, size: stat.size };
 }
 
-/**
- * 本地还没有包时，尝试从 GitHub Release 同步下来（阻塞到下载完成）。
- * 同步失败就维持原来的 404，不影响已上传的包。
- */
-async function resolveWithSync(platform: string | null) {
-  const local = await resolvePackage(platform);
-  if (local) return local;
-  if (!platform || !isReleasePlatform(platform)) return null;
+type Resolved =
+  | { status: 'ready'; record: NonNullable<Awaited<ReturnType<typeof resolvePackage>>>['record']; size: number }
+  | { status: 'pending' }
+  | { status: 'missing' };
 
-  const synced = await ensureLocalPackage(platform);
-  return synced ? resolvePackage(platform) : null;
+/**
+ * 本地还没有包时，尝试从 GitHub Release 同步下来。
+ *
+ * 同步有等待上限：超过就回 503（而不是让前面的反向代理 504），
+ * 后台继续下载，客户端十几秒后重试即可命中本地文件。
+ */
+async function resolveWithSync(platform: string | null): Promise<Resolved> {
+  const local = await resolvePackage(platform);
+  if (local) return { status: 'ready', ...local };
+  if (!platform || !isReleasePlatform(platform)) return { status: 'missing' };
+
+  const result = await ensureLocalPackage(platform);
+  if (result === 'pending') return { status: 'pending' };
+
+  const synced = await resolvePackage(platform);
+  if (synced) return { status: 'ready', ...synced };
+  return { status: 'missing' };
+}
+
+const PREPARING_BODY = {
+  success: false,
+  error: '安装包正在从发布源同步，请稍后重试',
+  retryAfter: 15,
+};
+
+function preparingResponse() {
+  return NextResponse.json(PREPARING_BODY, {
+    status: 503,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Retry-After': '15',
+    },
+  });
 }
 
 function contentTypeFor(fileName: string): string {
@@ -56,7 +83,9 @@ export async function GET(request: NextRequest) {
   const platform = request.nextUrl.searchParams.get('platform');
   const resolved = await resolveWithSync(platform);
 
-  if (!resolved) {
+  if (resolved.status === 'pending') return preparingResponse();
+
+  if (resolved.status !== 'ready') {
     return NextResponse.json(
       { success: false, error: '该端暂无可用安装包' },
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
@@ -148,7 +177,14 @@ export async function HEAD(request: NextRequest) {
   const platform = request.nextUrl.searchParams.get('platform');
   const resolved = await resolveWithSync(platform);
 
-  if (!resolved) {
+  if (resolved.status === 'pending') {
+    return new NextResponse(null, {
+      status: 503,
+      headers: { 'Cache-Control': 'no-store', 'Retry-After': '15' },
+    });
+  }
+
+  if (resolved.status !== 'ready') {
     return new NextResponse(null, { status: 404 });
   }
 
