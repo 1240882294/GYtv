@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
   ensureWeeklyRefresh(request);
 
   try {
-    const data = await getChannelData(channel, request);
+    const data = await getChannelData(channel, request, start);
     const list = data.items.slice(start, start + limit);
     return NextResponse.json(
       {

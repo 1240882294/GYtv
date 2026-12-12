@@ -73,6 +73,8 @@ interface FeedChannelEntry {
   eof?: boolean;
   /** 最近一次回源尝试时间（失败也记），用于失败退避 */
   attemptedAt?: string;
+  /** 最近一次成功抓到的页数；旧版本缓存没有这个字段 */
+  pages?: number;
 }
 
 export interface FeedFile {
@@ -90,6 +92,8 @@ export interface FeedChannelStatus {
   expired: boolean;
   complete: boolean;
   eof: boolean;
+  /** 最近一次成功抓到的页数（0 表示旧缓存或未抓到） */
+  pages: number;
 }
 
 function feedFilePath(): string {
@@ -166,6 +170,8 @@ interface FetchOutcome {
   complete: boolean;
   /** 上游没有更多数据（返回不足一页） */
   eof: boolean;
+  /** 本次成功抓到的页数；旧缓存没有这个字段 */
+  pages: number;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -208,49 +214,55 @@ async function fetchRexxarChannel(
   },
 ): Promise<FetchOutcome> {
   const proxyConfig = await resolveServerDoubanProxyConfig(options.request);
+
+  // 5 页并发抓（每页错开 120ms），单频道从 6 秒降到 1 秒出头。
+  // 之前串行 + 失败即 break，既慢又容易只抓到第一页。
+  const pages = await Promise.all(
+    Array.from({ length: FEED_FETCH_PAGES }, async (_, page) => {
+      if (page > 0) await sleep(page * 120);
+      const params = new URLSearchParams();
+      params.set('refresh', '0');
+      params.set('start', String(page * FEED_PAGE_SIZE));
+      params.set('count', String(FEED_PAGE_SIZE));
+      params.set('uncollect', 'false');
+      params.set('score_range', '0,10');
+      if (options.categories) {
+        params.set('selected_categories', JSON.stringify(options.categories));
+      }
+      if (options.tags) params.set('tags', options.tags);
+      if (options.sort) params.set('sort', options.sort);
+
+      const url = `https://m.douban.com/rexxar/api/v2/${kind}/recommend?${params.toString()}`;
+      const data = await fetchPage<{ items?: RexxarItem[] }>(
+        url,
+        proxyConfig,
+        `${kind} 第 ${page + 1} 页`,
+      );
+      return data ? data.items || [] : null;
+    }),
+  );
+
   const collected: FeedItem[] = [];
   let eof = false;
   let failed = false;
   let pagesDone = 0;
-
-  for (let page = 0; page < FEED_FETCH_PAGES; page += 1) {
-    const params = new URLSearchParams();
-    params.set('refresh', '0');
-    params.set('start', String(page * FEED_PAGE_SIZE));
-    params.set('count', String(FEED_PAGE_SIZE));
-    params.set('uncollect', 'false');
-    params.set('score_range', '0,10');
-    if (options.categories) {
-      params.set('selected_categories', JSON.stringify(options.categories));
-    }
-    if (options.tags) params.set('tags', options.tags);
-    if (options.sort) params.set('sort', options.sort);
-
-    const url = `https://m.douban.com/rexxar/api/v2/${kind}/recommend?${params.toString()}`;
-    const data = await fetchPage<{ items?: RexxarItem[] }>(
-      url,
-      proxyConfig,
-      `${kind} 第 ${page + 1} 页`,
-    );
-    if (!data) {
+  pages.forEach((raw) => {
+    if (raw === null) {
       failed = true;
-      break;
+      return;
     }
-    const raw = data.items || [];
-    collected.push(...normalizeRexxar(raw));
-    pagesDone += 1;
     // 用「原始条数」判断是否还有下一页：过滤掉非影视条目后可能不足 20，
     // 但上游其实还有数据，不能因此提前结束。
-    if (raw.length < FEED_PAGE_SIZE) {
-      eof = true;
-      break;
-    }
-  }
+    if (raw.length < FEED_PAGE_SIZE) eof = true;
+    pagesDone += 1;
+    collected.push(...normalizeRexxar(raw));
+  });
 
   return {
     items: dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES),
-    complete: !failed && (eof || pagesDone >= FEED_FETCH_PAGES),
+    complete: !failed,
     eof,
+    pages: pagesDone,
   };
 }
 
@@ -296,6 +308,7 @@ async function fetchTop250(request?: Request): Promise<FetchOutcome> {
     items: dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES),
     complete: !failed && (eof || pagesDone >= FEED_FETCH_PAGES),
     eof,
+    pages: pagesDone,
   };
 }
 
@@ -336,7 +349,7 @@ export async function fetchChannelOutcome(
     case 'top250':
       return fetchTop250(request);
     default:
-      return { items: [], complete: false, eof: true };
+      return { items: [], complete: false, eof: true, pages: 0 };
   }
 }
 
@@ -450,6 +463,8 @@ export interface ChannelData {
 export async function getChannelData(
   channel: FeedChannel,
   request?: Request,
+  /** 客户端这次要读到的起始下标；超出缓存时立即补抓，不等退避 */
+  needStart = 0,
 ): Promise<ChannelData> {
   const file = await readFeedFile();
   const entry = file.channels[channel];
@@ -462,13 +477,31 @@ export async function getChannelData(
   //    结果缓存里只有一页 20 条，客户端永远翻不到第二页）
   const shortWithoutEof =
     (entry?.items.length ?? 0) < FEED_MIN_ITEMS && entry?.eof !== true;
-  const incomplete = entry?.complete !== true || shortWithoutEof;
-  // 刚试过且失败了就先别再打豆瓣，10 分钟后再补
+  // 4. 旧版本写的缓存没有 pages 字段，且不足 3 页：那会儿 eof 是按过滤后条数
+  //    判的，可能把「只抓到一页」误标成 eof，不能信，直接当不完整补抓一次。
+  //    补抓成功后会写上 pages，之后按新逻辑判断，不会反复回源。
+  const legacyShort =
+    entry !== undefined &&
+    entry.pages === undefined &&
+    entry.items.length < FEED_MIN_ITEMS;
+  const incomplete = entry?.complete !== true || shortWithoutEof || legacyShort;
+  // 刚试过且失败了就先别再打豆瓣，10 分钟后再补；但如果客户端要翻的页
+  // 已经超出缓存（needStart >= 现有条数），说明不补就没内容，必须立即补。
   const recentlyTried =
     !!entry?.attemptedAt &&
     Date.now() - Date.parse(entry.attemptedAt) < FEED_RETRY_MS;
+  const needMore =
+    needStart > 0 &&
+    entry !== undefined &&
+    needStart + FEED_PAGE_SIZE > entry.items.length &&
+    entry.eof !== true;
 
-  if (entry && entry.items.length > 0 && !expired && !(incomplete && !recentlyTried)) {
+  if (
+    entry &&
+    entry.items.length > 0 &&
+    !expired &&
+    !((incomplete && !recentlyTried) || needMore)
+  ) {
     return {
       channel,
       label: FEED_CHANNEL_LABELS[channel],
@@ -483,12 +516,21 @@ export async function getChannelData(
   }
 
   try {
-    const { items, complete, eof } = await fetchChannelOutcome(channel, request);
+    const { items, complete, eof, pages } = await fetchChannelOutcome(channel, request);
     if (items.length > 0) {
       const fetchedAt = new Date().toISOString();
-      file.channels[channel] = { fetchedAt, items, complete, eof, attemptedAt: fetchedAt };
+      file.channels[channel] = { fetchedAt, items, complete, eof, pages, attemptedAt: fetchedAt };
       file.updatedAt = fetchedAt;
-      await writeFeedFile(file);
+      // 写盘失败（挂载只读/磁盘满）不能把刚抓到的数据扔掉，
+      // 否则用户会一直看到旧的一页缓存。
+      try {
+        await writeFeedFile(file);
+      } catch (writeError) {
+        console.warn(
+          `[DoubanFeed] ${channel} 缓存写盘失败，本次仍返回新数据:`,
+          writeError instanceof Error ? writeError.message : writeError,
+        );
+      }
       return {
         channel,
         label: FEED_CHANNEL_LABELS[channel],
@@ -552,6 +594,7 @@ export async function feedStatus(): Promise<FeedChannelStatus[]> {
       expired: isExpired(entry?.fetchedAt),
       complete: entry?.complete === true,
       eof: entry?.eof === true,
+      pages: entry?.pages ?? 0,
     };
   });
 }
