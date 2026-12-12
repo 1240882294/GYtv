@@ -6,6 +6,11 @@ import {
   readReleaseConfig,
   type ReleasePlatform,
 } from '@/lib/app-release';
+import {
+  peekRemotePackages,
+  resolveRemotePackage,
+  syncRemotePackage,
+} from '@/lib/github-release';
 import { CURRENT_VERSION } from '@/lib/version';
 
 export const runtime = 'nodejs';
@@ -73,18 +78,87 @@ export async function GET(request: NextRequest) {
 
   try {
     const config = await readReleaseConfig();
-    const latest = config.releases[platform];
+    const local = config.releases[platform];
+
+    // GitHub Release 作为第二发布源：管理员只在 GitHub 发版，已装的老 App 也能收到更新。
+    // 本地没有包时阻塞等一次结果；本地已有包时只读 5 分钟缓存，miss 就后台预热，
+    // 避免每次检查更新都被 GitHub 的网络延迟拖住。
+    let remote = peekRemotePackages()?.get(platform) ?? null;
+    if (!local) {
+      remote = remote ?? (await resolveRemotePackage(platform));
+    } else if (!remote) {
+      void resolveRemotePackage(platform);
+    }
+
+    const remoteNewer = Boolean(
+      remote && (!local || remote.versionCode > local.versionCode),
+    );
+
+    if (remote && remoteNewer) {
+      const downloadPath = `/api/app/download?platform=${platform}`;
+      const origin = resolveOrigin(request);
+      const hasUpdate = remote.versionCode > versionCode;
+      // 本地总开关被明确关掉时，不因为 GitHub 有包就强行推送
+      const enabled = local ? config.enabled : true;
+
+      if (hasUpdate && enabled) void syncRemotePackage(remote);
+
+      return NextResponse.json(
+        {
+          success: true,
+          enabled,
+          platform,
+          platformLabel: PLATFORM_LABELS[platform],
+          hasUpdate: hasUpdate && enabled,
+          mustUpdate: false,
+          reason: !enabled ? 'disabled' : hasUpdate ? 'update' : 'up-to-date',
+          serverVersion: CURRENT_VERSION,
+          currentVersionCode: versionCode,
+          source: 'github',
+          latest: {
+            versionName: remote.versionName,
+            versionCode: remote.versionCode,
+            notes: remote.notes,
+            size: remote.size,
+            sha256: '',
+            force: false,
+            minSupportedCode: 0,
+            publishedAt: remote.publishedAt,
+            downloadPath,
+            downloadUrl: origin ? `${origin}${downloadPath}` : downloadPath,
+          },
+          serverTime: Date.now(),
+        },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
+    const latest = local;
 
     if (!latest) {
-      // 这个平台没传包：把「已经传了哪些平台」一起返回，
+      // 这个平台没传包：把「已经发布了哪些端」一起返回，
       // 客户端就能直接告诉用户「你只传了手机端，TV 端漏了」。
-      const published = Object.values(config.releases).filter(Boolean);
-      const availableText = published
-        .map(
-          (r) =>
-            `${PLATFORM_LABELS[r!.platform]} v${r!.versionName}（${r!.versionCode}）`,
-        )
+      const localList = Object.values(config.releases)
+        .filter(Boolean)
+        .map((r) => ({
+          platform: r!.platform,
+          label: PLATFORM_LABELS[r!.platform],
+          versionName: r!.versionName,
+          versionCode: r!.versionCode,
+        }));
+      const remoteOnly = Array.from(peekRemotePackages()?.values() ?? [])
+        .filter((r) => !config.releases[r.platform])
+        .map((r) => ({
+          platform: r.platform,
+          label: PLATFORM_LABELS[r.platform],
+          versionName: r.versionName,
+          versionCode: r.versionCode,
+        }));
+      const available = [...localList, ...remoteOnly];
+      const availableText = available
+        .map((a) => `${a.label} v${a.versionName}（${a.versionCode}）`)
         .join('、');
+
       return NextResponse.json({
         success: true,
         enabled: config.enabled,
@@ -94,13 +168,9 @@ export async function GET(request: NextRequest) {
         reason: 'not-published',
         serverVersion: CURRENT_VERSION,
         currentVersionCode: versionCode,
-        available: published.map((r) => ({
-          platform: r!.platform,
-          label: PLATFORM_LABELS[r!.platform],
-          versionName: r!.versionName,
-          versionCode: r!.versionCode,
-        })),
+        available,
         availableText: availableText || '（一个平台都没有发布）',
+        githubRepo: process.env.GYTV_GITHUB_REPO || '1240882294/GYtv',
         latest: null,
         serverTime: Date.now(),
       });

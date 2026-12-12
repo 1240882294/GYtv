@@ -10,6 +10,7 @@ import {
   readReleaseConfig,
   releaseFilePath,
 } from '@/lib/app-release';
+import { ensureLocalPackage } from '@/lib/github-release';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -29,6 +30,19 @@ async function resolvePackage(platform: string | null) {
   return { record, size: stat.size };
 }
 
+/**
+ * 本地还没有包时，尝试从 GitHub Release 同步下来（阻塞到下载完成）。
+ * 同步失败就维持原来的 404，不影响已上传的包。
+ */
+async function resolveWithSync(platform: string | null) {
+  const local = await resolvePackage(platform);
+  if (local) return local;
+  if (!platform || !isReleasePlatform(platform)) return null;
+
+  const synced = await ensureLocalPackage(platform);
+  return synced ? resolvePackage(platform) : null;
+}
+
 function contentTypeFor(fileName: string): string {
   if (fileName.endsWith('.apk')) return 'application/vnd.android.package-archive';
   return 'application/octet-stream';
@@ -40,7 +54,7 @@ function contentTypeFor(fileName: string): string {
  */
 export async function GET(request: NextRequest) {
   const platform = request.nextUrl.searchParams.get('platform');
-  const resolved = await resolvePackage(platform);
+  const resolved = await resolveWithSync(platform);
 
   if (!resolved) {
     return NextResponse.json(
@@ -132,7 +146,7 @@ export async function GET(request: NextRequest) {
 /** 供下载器探测文件大小与是否支持续传 */
 export async function HEAD(request: NextRequest) {
   const platform = request.nextUrl.searchParams.get('platform');
-  const resolved = await resolvePackage(platform);
+  const resolved = await resolveWithSync(platform);
 
   if (!resolved) {
     return new NextResponse(null, { status: 404 });

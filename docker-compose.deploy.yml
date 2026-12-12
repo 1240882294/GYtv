@@ -14,14 +14,22 @@
 #   chown -R 999:999   /volume1/docker/gytv/redis
 #
 # 启动：
-#   echo "<GitHubToken>" | docker login ghcr.io -u 1240882294 --password-stdin
 #   cd /volume1/docker/gytv
 #   docker compose -f docker-compose.deploy.yml pull
 #   docker compose -f docker-compose.deploy.yml up -d
+#
+# 镜像源（国内直连 ghcr.io 很慢，默认走南京大学开源镜像站的 GHCR 反代）：
+#   默认   ghcr.nju.edu.cn/1240882294/gytv:latest   ← 实测 40~70 MB/s
+#   直连   ghcr.io/1240882294/gytv:latest
+#   自建   registry.cn-hangzhou.aliyuncs.com/<命名空间>/gytv:latest
+# 想换源只需在 .env 里加一行（不用改本文件）：
+#   GYTV_IMAGE=ghcr.io/1240882294/gytv:latest
+#   REDIS_IMAGE=ghcr.io/1240882294/redis:7-alpine
+# 镜像均为公开包，无需 docker login。详见 docs/镜像拉取加速.md
 
 services:
   redis:
-    image: ghcr.io/1240882294/redis:7-alpine
+    image: ${REDIS_IMAGE:-ghcr.nju.edu.cn/1240882294/redis:7-alpine}
     container_name: gytv-redis
     restart: unless-stopped
     volumes:
@@ -35,7 +43,7 @@ services:
       - gytv
 
   gytv:
-    image: ghcr.io/1240882294/gytv:latest
+    image: ${GYTV_IMAGE:-ghcr.nju.edu.cn/1240882294/gytv:latest}
     container_name: gytv
     restart: unless-stopped
     ports:
@@ -55,6 +63,15 @@ services:
       NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE: ${NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE:-auto}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       ENABLE_AD_FILTER: ${ENABLE_AD_FILTER:-true}
+      # ===== 客户端更新：GitHub Release 作为第二发布源 =====
+      # 后台没上传包时，服务端会自动去这个仓库的 Release 找安装包并缓存到本地。
+      # 发版流程因此变成：在 GitHub 发一个 Release，把 APK 传成 asset 即可。
+      # asset 命名要能看出平台与 versionCode，例如 gytv-android-phone-7.apk
+      GYTV_GITHUB_REPO: ${GYTV_GITHUB_REPO:-1240882294/GYtv}
+      # 可选：提高 GitHub API 限额（匿名只有 60 次/小时，服务端有 5 分钟缓存）
+      GYTV_GITHUB_TOKEN: ${GYTV_GITHUB_TOKEN:-}
+      # 可选：GitHub 加速前缀，例如 https://ghfast.top
+      GYTV_GITHUB_MIRROR: ${GYTV_GITHUB_MIRROR:-}
       # 本地缓存上限（GB），超出后按最久未使用自动淘汰
       GYTV_CACHE_MAX_GB: ${GYTV_CACHE_MAX_GB:-4}
     volumes:

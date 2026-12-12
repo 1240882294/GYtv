@@ -6,24 +6,23 @@
 
 | 项目 | 值 |
 |---|---|
-| 镜像地址 | `ghcr.io/1240882294/gytv` |
-| 可用标签 | `latest`、`v1.1.0` |
-| 镜像大小 | 376 MB（压缩后传输约 120 MB） |
+| 镜像地址 | `ghcr.io/1240882294/gytv`（国内建议用反代 `ghcr.nju.edu.cn/1240882294/gytv`） |
+| 可用标签 | `latest`、`v1.1.3` |
+| 镜像大小 | 解压约 376 MB，网络传输约 135 MB |
 | 基础环境 | Next.js 16.1.0 standalone + Node 20 alpine |
 | 内置依赖 | 无 Redis，需外部或同 compose 内的 redis |
 
+> **国内拉取慢？** 直连 `ghcr.io` 经常只有几十 KB/s。换 `ghcr.nju.edu.cn` 前缀后实测 40~70 MB/s，详见 [镜像拉取加速.md](./镜像拉取加速.md)。
+
 ## 二、部署步骤
 
-### 1. 登录 GHCR（包默认私有，必须登录）
+### 1. 无需登录（镜像已公开）
 
-在 GitHub 生成一个 Token（勾选 `read:packages`）：
-https://github.com/settings/tokens
+包已设为 Public，`docker pull` 直接可用。**不要执行 `docker login ghcr.io`**——登录请求本身要连 GitHub，网络差时经常卡住超时，白白浪费几分钟。
 
-```bash
-echo "你的GitHubToken" | docker login ghcr.io -u 1240882294 --password-stdin
-```
+如果 pull 报 `denied`，说明你用的账号缓存了旧凭据，先 `docker logout ghcr.io` 再重试。
 
-> 想免登录：去 `https://github.com/users/1240882294/packages/container/gytv/settings` 把可见性改成 Public。
+> 国内加速：把下面所有命令里的 `ghcr.io` 换成 `ghcr.nju.edu.cn`，或在 `.env` 里加 `GYTV_IMAGE=ghcr.nju.edu.cn/1240882294/gytv:latest`。
 
 ### 2. 准备文件
 

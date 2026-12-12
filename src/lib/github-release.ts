@@ -1,0 +1,274 @@
+/* eslint-disable no-console */
+import {
+  PLATFORM_LABELS,
+  readReleaseConfig,
+  saveRelease,
+  type ReleasePlatform,
+  type ReleaseRecord,
+} from './app-release';
+
+/**
+ * GitHub Release 作为第二发布源
+ *
+ * 目的：管理员不想每次发版都进后台上传时，只要在 GitHub 上发一个 Release、
+ * 把安装包作为 asset 传上去，服务端就会自动发现并拉取到本地 releases 目录。
+ * 客户端接口（/api/app/update、/api/app/download）完全不变，所以已装的老版本
+ * App 也能立刻用上，不需要再发一版客户端。
+ *
+ * 约定（asset 命名）：包名里要能看出平台和 versionCode，推荐
+ *   gytv-android-phone-7.apk
+ *   gytv-android-tv-7.apk
+ *   gytv-android-phone-v1.1.6.apk   （versionCode 也可以写在 Release 正文：versionCode: 7）
+ *   gytv-harmony-7.hap
+ */
+
+const REPO = process.env.GYTV_GITHUB_REPO || '1240882294/GYtv';
+const TOKEN = process.env.GYTV_GITHUB_TOKEN || '';
+/** 可选加速前缀，例如 https://ghfast.top ；空表示直连 */
+const MIRROR = (process.env.GYTV_GITHUB_MIRROR || '').replace(/\/+$/, '');
+/** 仅供本地联调 / 自建 GitHub 代理使用 */
+const API_BASE = (
+  process.env.GYTV_GITHUB_API_BASE || 'https://api.github.com'
+).replace(/\/+$/, '');
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const API_TIMEOUT_MS = 8_000;
+
+interface GithubAsset {
+  name: string;
+  size: number;
+  browser_download_url: string;
+}
+
+interface GithubRelease {
+  tag_name: string;
+  name: string | null;
+  body: string | null;
+  published_at: string;
+  draft: boolean;
+  prerelease: boolean;
+  assets: GithubAsset[];
+}
+
+export interface RemotePackage {
+  platform: ReleasePlatform;
+  versionName: string;
+  versionCode: number;
+  notes: string[];
+  assetName: string;
+  url: string;
+  size: number;
+  publishedAt: string;
+}
+
+let cache: { at: number; map: Map<ReleasePlatform, RemotePackage> } | null = null;
+const inflight = new Map<ReleasePlatform, Promise<ReleaseRecord | null>>();
+
+function detectPlatform(fileName: string): ReleasePlatform | null {
+  const n = fileName.toLowerCase();
+  const isHap = n.endsWith('.hap');
+  if (isHap || n.includes('harmony') || n.includes('鸿蒙')) return 'harmony-phone';
+  if (!n.endsWith('.apk')) return null;
+
+  const looksPhone = n.includes('phone') || n.includes('手机');
+  const looksTv =
+    n.includes('android-tv') ||
+    n.includes('tv端') ||
+    n.includes('电视') ||
+    n.includes('television') ||
+    /(^|[-_])tv([-_.]|$)/.test(n);
+
+  if (looksTv && !looksPhone) return 'android-tv';
+  if (looksPhone && !looksTv) return 'android-phone';
+  return null;
+}
+
+function detectVersionCode(
+  fileName: string,
+  body: string,
+  tag: string,
+): number | null {
+  const fromName = /[-_.]v?(\d+)\.(?:apk|hap)$/i.exec(fileName);
+  if (fromName) return Number.parseInt(fromName[1], 10);
+
+  const fromBody = /versionCode\s*[:=]\s*(\d+)/i.exec(body);
+  if (fromBody) return Number.parseInt(fromBody[1], 10);
+
+  const fromTag = /\+(\d+)$/.exec(tag);
+  if (fromTag) return Number.parseInt(fromTag[1], 10);
+
+  return null;
+}
+
+function detectVersionName(fileName: string, body: string, tag: string): string {
+  const fromBody = /versionName\s*[:=]\s*([\w.\-]+)/i.exec(body);
+  if (fromBody) return fromBody[1].trim();
+
+  const fromName = /v(\d+\.\d+(?:\.\d+)?)/i.exec(fileName);
+  if (fromName) return fromName[1];
+
+  return tag.replace(/^(app-|release-)/i, '').replace(/^v/i, '');
+}
+
+function parseNotes(body: string): string[] {
+  return String(body || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[-*]\s*/, '').trim())
+    .filter((line) => line && !/^version(Code|Name)\s*[:=]/i.test(line))
+    .filter((line) => !/^#+\s*$/.test(line))
+    .slice(0, 12);
+}
+
+function withMirror(url: string): string {
+  if (!MIRROR) return url;
+  // ghfast.top / gh-proxy 这类加速服务用法：<mirror>/<原始完整 URL>
+  return `${MIRROR}/${url}`;
+}
+
+async function fetchReleases(): Promise<GithubRelease[]> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'GYTV-Release-Sync',
+  };
+  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+
+  const res = await fetch(
+    `${API_BASE}/repos/${REPO}/releases?per_page=20`,
+    { headers, signal: AbortSignal.timeout(API_TIMEOUT_MS), cache: 'no-store' },
+  );
+  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+  return (await res.json()) as GithubRelease[];
+}
+
+/**
+ * 只读缓存，不发起网络请求。
+ * update 接口在「本地已经有包」时用它做快速判断，避免每次检查更新都等 GitHub。
+ */
+export function peekRemotePackages(): Map<ReleasePlatform, RemotePackage> | null {
+  if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.map;
+  return null;
+}
+
+/**
+ * 拉取所有平台的可用包（按 versionCode 取最大）。
+ * 结果缓存 5 分钟，避免匿名 API 60 次/小时的限流。
+ */
+export async function listRemotePackages(): Promise<
+  Map<ReleasePlatform, RemotePackage>
+> {
+  if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.map;
+
+  const map = new Map<ReleasePlatform, RemotePackage>();
+  try {
+    const releases = (await fetchReleases()).filter(
+      (r) => !r.draft && !r.prerelease,
+    );
+
+    for (const release of releases) {
+      for (const asset of release.assets || []) {
+        const platform = detectPlatform(asset.name);
+        if (!platform) continue;
+
+        const body = release.body || '';
+        const versionCode = detectVersionCode(asset.name, body, release.tag_name);
+        if (!versionCode || versionCode <= 0) continue;
+
+        const previous = map.get(platform);
+        if (previous && previous.versionCode >= versionCode) continue;
+
+        map.set(platform, {
+          platform,
+          versionCode,
+          versionName: detectVersionName(
+            asset.name,
+            body,
+            release.tag_name,
+          ),
+          notes: parseNotes(body),
+          assetName: asset.name,
+          url: withMirror(asset.browser_download_url),
+          size: asset.size,
+          publishedAt: release.published_at,
+        });
+      }
+    }
+  } catch (error) {
+    console.error('读取 GitHub Release 失败', error);
+    // 失败不缓存，下次请求立即重试
+    return cache?.map ?? new Map();
+  }
+
+  cache = { at: Date.now(), map };
+  return map;
+}
+
+async function download(remote: RemotePackage): Promise<Buffer> {
+  const res = await fetch(remote.url, {
+    headers: { 'User-Agent': 'GYTV-Release-Sync' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(180_000),
+  });
+  if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * 把 GitHub 上的包同步到本地 releases 目录（写盘 + 更新 releases.json）。
+ * 同一平台并发调用会复用同一个 Promise。
+ */
+export function syncRemotePackage(
+  remote: RemotePackage,
+): Promise<ReleaseRecord | null> {
+  const running = inflight.get(remote.platform);
+  if (running) return running;
+
+  const task = (async () => {
+    try {
+      const buffer = await download(remote);
+      const record = await saveRelease({
+        platform: remote.platform,
+        buffer,
+        versionName: remote.versionName,
+        versionCode: remote.versionCode,
+        notes: remote.notes,
+        force: false,
+        minSupportedCode: 0,
+        originalName: remote.assetName,
+      });
+      console.log(
+        `已从 GitHub 同步 ${PLATFORM_LABELS[remote.platform]} ${remote.versionName}（${remote.versionCode}）`,
+      );
+      return record;
+    } catch (error) {
+      console.error('同步 GitHub 安装包失败', error);
+      return null;
+    } finally {
+      inflight.delete(remote.platform);
+    }
+  })();
+
+  inflight.set(remote.platform, task);
+  return task;
+}
+
+/**
+ * 本地没有该平台的包时，去 GitHub 找一份；
+ * 找到就后台同步（不等下载完成），并返回元信息供 update 接口立刻响应。
+ */
+export async function resolveRemotePackage(
+  platform: ReleasePlatform,
+): Promise<RemotePackage | null> {
+  const map = await listRemotePackages();
+  return map.get(platform) ?? null;
+}
+
+/** 下载接口用：本地缺包时阻塞等同步完成 */
+export async function ensureLocalPackage(
+  platform: ReleasePlatform,
+): Promise<boolean> {
+  const config = await readReleaseConfig();
+  if (config.releases[platform]) return true;
+
+  const remote = await resolveRemotePackage(platform);
+  if (!remote) return false;
+  return Boolean(await syncRemotePackage(remote));
+}
