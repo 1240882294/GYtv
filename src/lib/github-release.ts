@@ -119,6 +119,8 @@ function parseNotes(body: string): string[] {
     .slice(0, 12);
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 function withMirror(url: string): string {
   if (!MIRROR) return url;
   // ghfast.top / gh-proxy 这类加速服务用法：<mirror>/<原始完整 URL>
@@ -132,12 +134,25 @@ async function fetchReleases(): Promise<GithubRelease[]> {
   };
   if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
 
-  const res = await fetch(
-    `${API_BASE}/repos/${REPO}/releases?per_page=20`,
-    { headers, signal: AbortSignal.timeout(API_TIMEOUT_MS), cache: 'no-store' },
-  );
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
-  return (await res.json()) as GithubRelease[];
+  const url = `${API_BASE}/repos/${REPO}/releases?per_page=20`;
+  let lastError: unknown = null;
+  // 轻量重试：GitHub API 偶发连接超时，重试一次基本就过。
+  // 超时给 8 秒、最多两次，避免「本地无包时检查更新」被拖到反向代理超时。
+  for (let i = 0; i < 2; i += 1) {
+    try {
+      const res = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+      return (await res.json()) as GithubRelease[];
+    } catch (error) {
+      lastError = error;
+      if (i === 0) await sleep(800);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('GitHub API 请求失败');
 }
 
 /**
@@ -202,14 +217,34 @@ export async function listRemotePackages(): Promise<
   return map;
 }
 
-async function download(remote: RemotePackage): Promise<Buffer> {
-  const res = await fetch(remote.url, {
-    headers: { 'User-Agent': 'GYTV-Release-Sync' },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(180_000),
-  });
-  if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`);
-  return Buffer.from(await res.arrayBuffer());
+/**
+ * 下载安装包。NAS 到 GitHub 的连接经常超时，单次失败就放弃太脆，
+ * 这里重试 3 次（间隔递增），仍然失败才抛出。
+ */
+async function download(
+  remote: RemotePackage,
+  attempts = 3,
+): Promise<Buffer> {
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const res = await fetch(remote.url, {
+        headers: { 'User-Agent': 'GYTV-Release-Sync' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (error) {
+      lastError = error;
+      console.error(
+        `下载 ${remote.assetName} 失败（第 ${i + 1}/${attempts} 次）`,
+        error,
+      );
+      if (i < attempts - 1) await sleep(1500 * (i + 1));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('下载安装包失败');
 }
 
 /**
@@ -334,7 +369,10 @@ export async function prewarmMissingReleases(): Promise<void> {
       targets.push(remote);
     }
     if (!targets.length) return;
-    await Promise.all(targets.map((remote) => syncRemotePackage(remote)));
+    // 串行下载：并发拉多个包更容易撞上连接超时，预热不在关键路径上，慢一点没关系
+    for (const remote of targets) {
+      await syncRemotePackage(remote);
+    }
   } catch (error) {
     console.error('预热安装包失败', error);
   }
