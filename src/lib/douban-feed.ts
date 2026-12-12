@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  type DoubanProxyConfig,
   fetchDoubanJson,
   resolveServerDoubanProxyConfig,
 } from '@/lib/douban-proxy';
@@ -27,8 +28,9 @@ import {
 
 export const FEED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const FEED_PAGE_SIZE = 20;
-const FEED_FETCH_PAGES = 3; // 每频道缓存 60 条，客户端分页从缓存切片
-const FEED_MIN_ITEMS = FEED_PAGE_SIZE * FEED_FETCH_PAGES; // 低于这个数视为缓存不完整，需要补齐
+const FEED_FETCH_PAGES = 5; // 每频道缓存 100 条（5 页），客户端 20 条一页最多翻 5 页
+const FEED_MIN_ITEMS = FEED_PAGE_SIZE * 3; // 少于 3 页视为没抓全，下次访问会补齐
+const FEED_RETRY_MS = 10 * 60 * 1000; // 抓取不完整时，10 分钟内不重复回源，避免打爆豆瓣
 
 export type FeedChannel =
   | 'hot_tv'
@@ -65,8 +67,12 @@ export interface FeedItem {
 interface FeedChannelEntry {
   fetchedAt: string;
   items: FeedItem[];
-  /** 是否已经按 3 页尝试过；旧缓存没有该字段，需要补拉一次 */
+  /** 目标页数已抓完，或上游数据已经到底 */
   complete?: boolean;
+  /** 上游返回不足一页，说明确实没有更多了 */
+  eof?: boolean;
+  /** 最近一次回源尝试时间（失败也记），用于失败退避 */
+  attemptedAt?: string;
 }
 
 export interface FeedFile {
@@ -82,6 +88,8 @@ export interface FeedChannelStatus {
   fetchedAt: string | null;
   expiresAt: string | null;
   expired: boolean;
+  complete: boolean;
+  eof: boolean;
 }
 
 function feedFilePath(): string {
@@ -152,6 +160,44 @@ function normalizeRexxar(items: RexxarItem[]): FeedItem[] {
     .filter((item) => item.id && item.title);
 }
 
+interface FetchOutcome {
+  items: FeedItem[];
+  /** 目标页数抓满，或上游已经到底 */
+  complete: boolean;
+  /** 上游没有更多数据（返回不足一页） */
+  eof: boolean;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 抓一页并重试一次。
+ * 豆瓣偶发 403/超时，之前一次失败就让整个频道只剩一页，
+ * 客户端因此永远翻不到第二页，所以这里必须重试再决定是否放弃。
+ */
+async function fetchPage<T>(
+  url: string,
+  proxyConfig: DoubanProxyConfig,
+  label: string,
+): Promise<T | null> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const result = await fetchDoubanJson<T>(url, proxyConfig);
+      return result.data as T;
+    } catch (error) {
+      if (attempt === 1) {
+        console.warn(
+          `[DoubanFeed] ${label} 拉取失败:`,
+          error instanceof Error ? error.message : error,
+        );
+        return null;
+      }
+      await sleep(400);
+    }
+  }
+  return null;
+}
+
 async function fetchRexxarChannel(
   kind: 'movie' | 'tv',
   options: {
@@ -160,9 +206,13 @@ async function fetchRexxarChannel(
     tags?: string;
     request?: Request;
   },
-): Promise<FeedItem[]> {
+): Promise<FetchOutcome> {
   const proxyConfig = await resolveServerDoubanProxyConfig(options.request);
   const collected: FeedItem[] = [];
+  let eof = false;
+  let failed = false;
+  let pagesDone = 0;
+
   for (let page = 0; page < FEED_FETCH_PAGES; page += 1) {
     const params = new URLSearchParams();
     params.set('refresh', '0');
@@ -177,66 +227,76 @@ async function fetchRexxarChannel(
     if (options.sort) params.set('sort', options.sort);
 
     const url = `https://m.douban.com/rexxar/api/v2/${kind}/recommend?${params.toString()}`;
-    try {
-      const result = await fetchDoubanJson<{ items?: RexxarItem[] }>(
-        url,
-        proxyConfig,
-      );
-      const raw = result.data?.items || [];
-      collected.push(...normalizeRexxar(raw));
-      // 用「原始条数」判断是否还有下一页：过滤掉非影视条目后可能不足 20，
-      // 但上游其实还有数据，不能因此提前结束（否则首页只能翻一页）。
-      if (raw.length < FEED_PAGE_SIZE) break;
-    } catch (error) {
-      console.warn(
-        `[DoubanFeed] ${kind} 第 ${page + 1} 页拉取失败，停止翻页:`,
-        error instanceof Error ? error.message : error,
-      );
+    const data = await fetchPage<{ items?: RexxarItem[] }>(
+      url,
+      proxyConfig,
+      `${kind} 第 ${page + 1} 页`,
+    );
+    if (!data) {
+      failed = true;
+      break;
+    }
+    const raw = data.items || [];
+    collected.push(...normalizeRexxar(raw));
+    pagesDone += 1;
+    // 用「原始条数」判断是否还有下一页：过滤掉非影视条目后可能不足 20，
+    // 但上游其实还有数据，不能因此提前结束。
+    if (raw.length < FEED_PAGE_SIZE) {
+      eof = true;
       break;
     }
   }
-  return dedupeById(collected).slice(0, FEED_MIN_ITEMS);
+
+  return {
+    items: dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES),
+    complete: !failed && (eof || pagesDone >= FEED_FETCH_PAGES),
+    eof,
+  };
 }
 
-async function fetchTop250(request?: Request): Promise<FeedItem[]> {
+async function fetchTop250(request?: Request): Promise<FetchOutcome> {
   const proxyConfig = await resolveServerDoubanProxyConfig(request);
   const collected: FeedItem[] = [];
+  let eof = false;
+  let failed = false;
+  let pagesDone = 0;
+
   for (let page = 0; page < FEED_FETCH_PAGES; page += 1) {
     const url =
       'https://movie.douban.com/j/search_subjects?type=movie&tag=top250' +
       `&sort=recommend&page_limit=${FEED_PAGE_SIZE}&page_start=${page * FEED_PAGE_SIZE}`;
-    try {
-      const result = await fetchDoubanJson<{
-        subjects?: Array<{
-          id: string;
-          title: string;
-          rate?: string;
-          cover?: string;
-        }>;
-      }>(url, proxyConfig);
-      const list = result.data?.subjects || [];
-      collected.push(
-        ...list
-          .map((s) => ({
-            id: String(s.id || ''),
-            title: s.title || '',
-            poster: s.cover || '',
-            rate: s.rate || '',
-            year: '',
-            kind: 'movie' as const,
-          }))
-          .filter((item) => item.id && item.title),
-      );
-      if (list.length < FEED_PAGE_SIZE) break;
-    } catch (error) {
-      console.warn(
-        `[DoubanFeed] Top250 第 ${page + 1} 页拉取失败，停止翻页:`,
-        error instanceof Error ? error.message : error,
-      );
+    const data = await fetchPage<{
+      subjects?: Array<{ id: string; title: string; rate?: string; cover?: string }>;
+    }>(url, proxyConfig, `Top250 第 ${page + 1} 页`);
+    if (!data) {
+      failed = true;
+      break;
+    }
+    const list = data.subjects || [];
+    collected.push(
+      ...list
+        .map((subject) => ({
+          id: String(subject.id || ''),
+          title: subject.title || '',
+          poster: subject.cover || '',
+          rate: subject.rate || '',
+          year: '',
+          kind: 'movie' as const,
+        }))
+        .filter((item) => item.id && item.title),
+    );
+    pagesDone += 1;
+    if (list.length < FEED_PAGE_SIZE) {
+      eof = true;
       break;
     }
   }
-  return dedupeById(collected).slice(0, FEED_MIN_ITEMS);
+
+  return {
+    items: dedupeById(collected).slice(0, FEED_PAGE_SIZE * FEED_FETCH_PAGES),
+    complete: !failed && (eof || pagesDone >= FEED_FETCH_PAGES),
+    eof,
+  };
 }
 
 function dedupeById(items: FeedItem[]): FeedItem[] {
@@ -250,10 +310,10 @@ function dedupeById(items: FeedItem[]): FeedItem[] {
   return out;
 }
 
-export async function fetchChannelItems(
+export async function fetchChannelOutcome(
   channel: FeedChannel,
   request?: Request,
-): Promise<FeedItem[]> {
+): Promise<FetchOutcome> {
   switch (channel) {
     case 'hot_tv':
       return fetchRexxarChannel('tv', { sort: 'U', request });
@@ -276,8 +336,16 @@ export async function fetchChannelItems(
     case 'top250':
       return fetchTop250(request);
     default:
-      return [];
+      return { items: [], complete: false, eof: true };
   }
+}
+
+export async function fetchChannelItems(
+  channel: FeedChannel,
+  request?: Request,
+): Promise<FeedItem[]> {
+  const { items } = await fetchChannelOutcome(channel, request);
+  return items;
 }
 
 // ---------------- 刷新 / 读取 ----------------
@@ -303,12 +371,13 @@ export async function refreshChannels(
   for (const channel of channels) {
     const startedAt = Date.now();
     try {
-      const items = await fetchChannelItems(channel, request);
+      const { items, complete, eof } = await fetchChannelOutcome(channel, request);
       if (items.length > 0) {
         file.channels[channel] = {
           fetchedAt: new Date().toISOString(),
           items,
-          complete: true,
+          complete,
+          eof,
         };
       }
       results.push({
@@ -386,15 +455,20 @@ export async function getChannelData(
   const entry = file.channels[channel];
   const expired = isExpired(entry?.fetchedAt);
 
-  // 旧缓存可能只有一页（20 条），此时即使没过期也回源补齐到 60 条，
-  // 否则客户端滚到底就再也翻不出下一页。
-  // complete 未标记时，只有条数不足才补拉；补拉一次后即便上游本来就不足 60 条
-  // 也会标记 complete，避免每次请求都回源。
-  const incomplete =
-    entry?.complete === undefined
-      ? (entry?.items.length ?? 0) < FEED_MIN_ITEMS
-      : !entry.complete;
-  if (entry && entry.items.length > 0 && !expired && !incomplete) {
+  // 缓存是否「可能不完整」：
+  // 1. 没有 complete 标记（旧版本缓存）
+  // 2. complete=false（上次抓取中途失败）
+  // 3. 条数不到 3 页且没有 eof 标记（旧版把「抓失败」当成了 complete，
+  //    结果缓存里只有一页 20 条，客户端永远翻不到第二页）
+  const shortWithoutEof =
+    (entry?.items.length ?? 0) < FEED_MIN_ITEMS && entry?.eof !== true;
+  const incomplete = entry?.complete !== true || shortWithoutEof;
+  // 刚试过且失败了就先别再打豆瓣，10 分钟后再补
+  const recentlyTried =
+    !!entry?.attemptedAt &&
+    Date.now() - Date.parse(entry.attemptedAt) < FEED_RETRY_MS;
+
+  if (entry && entry.items.length > 0 && !expired && !(incomplete && !recentlyTried)) {
     return {
       channel,
       label: FEED_CHANNEL_LABELS[channel],
@@ -409,10 +483,10 @@ export async function getChannelData(
   }
 
   try {
-    const items = await fetchChannelItems(channel, request);
+    const { items, complete, eof } = await fetchChannelOutcome(channel, request);
     if (items.length > 0) {
       const fetchedAt = new Date().toISOString();
-      file.channels[channel] = { fetchedAt, items, complete: true };
+      file.channels[channel] = { fetchedAt, items, complete, eof, attemptedAt: fetchedAt };
       file.updatedAt = fetchedAt;
       await writeFeedFile(file);
       return {
@@ -430,6 +504,12 @@ export async function getChannelData(
       `[DoubanFeed] ${channel} 回源失败:`,
       error instanceof Error ? error.message : error,
     );
+  }
+
+  // 记下这次尝试，避免上游异常时每个请求都回源（成功分支已提前 return）
+  if (entry) {
+    file.channels[channel] = { ...entry, attemptedAt: new Date().toISOString() };
+    await writeFeedFile(file).catch(() => undefined);
   }
 
   if (entry && entry.items.length > 0) {
@@ -470,6 +550,8 @@ export async function feedStatus(): Promise<FeedChannelStatus[]> {
         ? new Date(Date.parse(entry.fetchedAt) + FEED_MAX_AGE_MS).toISOString()
         : null,
       expired: isExpired(entry?.fetchedAt),
+      complete: entry?.complete === true,
+      eof: entry?.eof === true,
     };
   });
 }
