@@ -1,5 +1,4 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
 import NextTopLoader from 'nextjs-toploader';
 import React, { Suspense } from 'react';
 
@@ -19,7 +18,9 @@ import { SiteProvider } from '../components/SiteProvider';
 import { ThemeProvider } from '../components/ThemeProvider';
 import TopNavbar from '../components/TopNavbar';
 
-const inter = Inter({ subsets: ['latin'] });
+// 不再从 Google Fonts 拉取字体：构建期零外网依赖，国内网络也能一次构建成功。
+// 使用系统 UI 字体栈，Mac/Windows/Android 下观感与 Inter 接近。
+const appFont = 'app-font';
 export const dynamic = 'force-dynamic';
 
 // 动态生成 metadata，支持配置更新后的标题变化
@@ -126,7 +127,7 @@ export default async function RootLayout({
         />
       </head>
       <body
-        className={`${inter.className} min-h-screen bg-white text-gray-900 dark:bg-black dark:text-gray-200 bg-animated-gradient`}
+        className={`${appFont} min-h-screen bg-white text-gray-900 dark:bg-black dark:text-gray-200 bg-animated-gradient`}
       >
         {/* 顶部进度条：点击链接瞬间显示，消除"死机感" */}
         <NextTopLoader

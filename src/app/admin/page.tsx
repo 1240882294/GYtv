@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { GripVertical } from 'lucide-react';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -6625,6 +6626,32 @@ function AdminPageClient() {
                 refreshConfig={refreshConfigAfterMutation}
               />
             </CollapsibleTab>
+
+            {/* 客户端发布 - 仅站长/管理员可见 */}
+            {(role === 'owner' || role === 'admin') && (
+              <Link
+                href='/admin/app-release'
+                className='flex items-center justify-between rounded-xl border border-gray-200 bg-white px-5 py-4 transition hover:border-blue-400 hover:shadow-sm dark:border-gray-800 dark:bg-gray-900'
+              >
+                <div className='flex items-center gap-3'>
+                  <Package
+                    size={20}
+                    className='text-gray-600 dark:text-gray-400'
+                  />
+                  <div>
+                    <div className='text-sm font-semibold text-gray-900 dark:text-gray-100'>
+                      客户端发布中心
+                    </div>
+                    <div className='text-xs text-gray-500 dark:text-gray-400'>
+                      上传 APK / HAP，已装客户端远程更新
+                    </div>
+                  </div>
+                </div>
+                <span className='text-sm text-blue-600 dark:text-blue-400'>
+                  进入 →
+                </span>
+              </Link>
+            )}
 
             {/* 数据迁移标签 - 仅站长可见 */}
             {role === 'owner' && (

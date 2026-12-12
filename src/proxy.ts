@@ -267,6 +267,7 @@ function shouldSkipAuth(pathname: string): boolean {
       '/api/admin/user',
       '/api/admin/config_file',
       '/api/admin/reset',
+      '/api/admin/app-release',
       '/admin', // 允许直接访问 admin 页面
     ];
 
@@ -281,6 +282,6 @@ function shouldSkipAuth(pathname: string): boolean {
 // 配置 proxy 匹配规则
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|login|warning|api/login|api/register|api/logout|api/cron|api/server-config|api/version|VERSION.txt).*)',
+    '/((?!_next/static|_next/image|favicon.ico|login|warning|api/login|api/register|api/logout|api/cron|api/server-config|api/version|api/app|VERSION.txt).*)',
   ],
 };

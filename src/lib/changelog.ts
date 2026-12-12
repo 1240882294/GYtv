@@ -11,6 +11,21 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
+    version: '1.1.0',
+    date: '2026-12-12',
+    added: [
+      '📲 客户端远程更新: 服务端新增 /api/app/update 与断点续传下载接口，客户端启动自动检查、弹窗提示、下载后拉起安装器',
+      '🗂️ 客户端发布中心: 后台 /admin/app-release 可上传 APK/HAP、填写版本号与更新说明、设置强制更新，包体存 /app/data/releases，重建镜像不丢',
+      '🔀 三端支持: 安卓手机、安卓 TV、鸿蒙手机各自接入版本检查（鸿蒙引导浏览器下载）',
+      '🔔 灰度与强制: 支持总开关、强制更新、最低支持版本，关闭推送后客户端立即收不到新版本',
+    ],
+    changed: [
+      '📦 服务端版本升至 1.1.0，客户端 versionCode 统一升到 2',
+      '🎛️ 后台新增「客户端发布中心」入口',
+    ],
+    fixed: [],
+  },
+  {
     version: '1.0.0',
     date: '2026-12-12',
     added: [
